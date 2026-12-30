@@ -1,0 +1,298 @@
+//! Terminal rendering using crossterm.
+
+use crate::core::{Buffer, Cursor};
+use crossterm::{
+    cursor, execute, queue,
+    style::{Print, ResetColor, SetForegroundColor},
+    terminal::{self, Clear, ClearType},
+};
+use std::io::{self, Write};
+
+/// Editor mode for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Mode {
+    Normal,
+    Insert,
+    Command,
+}
+
+#[allow(dead_code)]
+impl Mode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Mode::Normal => "NORMAL",
+            Mode::Insert => "INSERT",
+            Mode::Command => "COMMAND",
+        }
+    }
+}
+
+/// Renderer handles drawing the editor to the terminal.
+#[allow(dead_code)]
+pub struct Renderer {
+    stdout: io::Stdout,
+    tab_width: usize,
+    show_line_numbers: bool,
+}
+
+#[allow(dead_code)]
+impl Renderer {
+    /// Create a new renderer.
+    pub fn new() -> io::Result<Self> {
+        let mut stdout = io::stdout();
+        terminal::enable_raw_mode()?;
+        execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
+        Ok(Self {
+            stdout,
+            tab_width: 4,
+            show_line_numbers: true,
+        })
+    }
+
+    /// Set tab width.
+    pub fn set_tab_width(&mut self, width: usize) {
+        self.tab_width = width;
+    }
+
+    /// Toggle line numbers.
+    pub fn set_line_numbers(&mut self, show: bool) {
+        self.show_line_numbers = show;
+    }
+
+    /// Render the buffer, cursor, and status line.
+    pub fn render(
+        &mut self,
+        buffer: &Buffer,
+        cursor: &Cursor,
+        mode: Mode,
+        command: Option<&str>,
+    ) -> io::Result<()> {
+        let (width, height) = terminal::size()?;
+        let content_height = height.saturating_sub(2); // status line + command line
+
+        // Clear screen
+        queue!(self.stdout, Clear(ClearType::All))?;
+
+        // Render buffer lines
+        self.render_lines(buffer, cursor, content_height as usize)?;
+
+        // Render status line
+        self.render_status_line(buffer, cursor, mode, width)?;
+
+        // Render command line if present
+        if let Some(cmd) = command {
+            self.render_command_line(cmd, width, height)?;
+        }
+
+        // Move cursor to correct position
+        self.position_cursor(cursor, content_height as usize)?;
+
+        self.stdout.flush()?;
+        Ok(())
+    }
+
+    /// Render buffer lines with line numbers.
+    fn render_lines(
+        &mut self,
+        buffer: &Buffer,
+        cursor: &Cursor,
+        max_lines: usize,
+    ) -> io::Result<()> {
+        let line_count = buffer.len_lines().min(max_lines);
+        let line_num_width = if self.show_line_numbers {
+            (line_count.max(1)).to_string().len() + 1
+        } else {
+            0
+        };
+
+        for row in 0..line_count {
+            let line = buffer.line(row).unwrap_or_default();
+
+            // Line number
+            if self.show_line_numbers {
+                let is_current = row == cursor.position.row;
+                let color = if is_current {
+                    crossterm::style::Color::Cyan
+                } else {
+                    crossterm::style::Color::DarkGrey
+                };
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(0, row as u16),
+                    SetForegroundColor(color),
+                    Print(format!("{:>width$} ", row + 1, width = line_num_width - 1)),
+                    ResetColor,
+                )?;
+            }
+
+            // Line content
+            queue!(
+                self.stdout,
+                cursor::MoveTo(line_num_width as u16, row as u16),
+                Print(&line),
+            )?;
+        }
+
+        // Fill remaining lines with ~
+        for row in line_count..max_lines {
+            if self.show_line_numbers {
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(0, row as u16),
+                    SetForegroundColor(crossterm::style::Color::DarkGrey),
+                    Print(format!("{:>width$} ", "~", width = line_num_width - 1)),
+                    ResetColor,
+                )?;
+            } else {
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(0, row as u16),
+                    SetForegroundColor(crossterm::style::Color::DarkGrey),
+                    Print("~"),
+                    ResetColor,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Render the status line.
+    fn render_status_line(
+        &mut self,
+        buffer: &Buffer,
+        cursor: &Cursor,
+        mode: Mode,
+        width: u16,
+    ) -> io::Result<()> {
+        let status_row = terminal::size()?.1.saturating_sub(2);
+
+        let mode_str = mode.as_str();
+        let file_name = buffer
+            .file_path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("[No Name]");
+        let modified = if buffer.is_modified() { "[+]" } else { "" };
+        let position = format!("{}:{}", cursor.position.row + 1, cursor.position.col + 1);
+        let line_info = format!("{}/{}", cursor.position.row + 1, buffer.len_lines());
+
+        let left = format!(" {} {} {} ", mode_str, file_name, modified);
+        let right = format!(" {} {} ", position, line_info);
+
+        let padding = width as usize - left.len() - right.len();
+        let middle = if padding > 0 {
+            " ".repeat(padding)
+        } else {
+            String::new()
+        };
+
+        queue!(
+            self.stdout,
+            cursor::MoveTo(0, status_row),
+            crossterm::style::SetBackgroundColor(crossterm::style::Color::DarkGrey),
+            crossterm::style::SetForegroundColor(crossterm::style::Color::White),
+            Print(&left),
+            Print(&middle),
+            Print(&right),
+            ResetColor,
+        )?;
+
+        Ok(())
+    }
+
+    /// Render the command line.
+    fn render_command_line(&mut self, command: &str, width: u16, height: u16) -> io::Result<()> {
+        let cmd_row = height.saturating_sub(1);
+        let display = format!(":{}", command);
+        let truncated = if display.len() > width as usize {
+            &display[..width as usize]
+        } else {
+            &display
+        };
+
+        queue!(
+            self.stdout,
+            cursor::MoveTo(0, cmd_row),
+            Clear(ClearType::CurrentLine),
+            crossterm::style::SetBackgroundColor(crossterm::style::Color::DarkGrey),
+            crossterm::style::SetForegroundColor(crossterm::style::Color::White),
+            Print(truncated),
+            ResetColor,
+        )?;
+
+        Ok(())
+    }
+
+    /// Position the terminal cursor at the editor cursor location.
+    fn position_cursor(&mut self, cursor: &Cursor, _max_lines: usize) -> io::Result<()> {
+        let (_, height) = terminal::size()?;
+        let content_height = height.saturating_sub(2) as usize;
+
+        if cursor.position.row < content_height {
+            let line_num_width = if self.show_line_numbers {
+                (content_height.max(1)).to_string().len() + 1
+            } else {
+                0
+            };
+
+            // Calculate visual column accounting for tabs
+            let visual_col = buffer_visual_col(cursor, line_num_width);
+
+            queue!(
+                self.stdout,
+                cursor::MoveTo(visual_col as u16, cursor.position.row as u16),
+                cursor::Show,
+            )?;
+        } else {
+            queue!(self.stdout, cursor::Hide)?;
+        }
+
+        Ok(())
+    }
+
+    /// Clean up terminal on exit.
+    pub fn cleanup(&mut self) -> io::Result<()> {
+        execute!(
+            self.stdout,
+            terminal::LeaveAlternateScreen,
+            cursor::Show,
+            ResetColor,
+        )?;
+        terminal::disable_raw_mode()?;
+        Ok(())
+    }
+}
+
+impl Default for Renderer {
+    fn default() -> Self {
+        Self::new().unwrap()
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
+}
+
+/// Calculate visual column for cursor position.
+fn buffer_visual_col(cursor: &Cursor, line_num_width: usize) -> usize {
+    // Simplified: just use logical column for now
+    // TODO: Account for tabs and wide characters
+    line_num_width + cursor.position.col
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Buffer;
+
+    #[test]
+    #[ignore] // Requires a real terminal
+    fn test_renderer_new() {
+        let renderer = Renderer::new();
+        assert!(renderer.is_ok());
+    }
+}
