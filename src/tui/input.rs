@@ -1,8 +1,8 @@
 //! Input handling for key events.
 
 use crate::core::motion::{
-    Down, EndOfLine, FirstLine, FirstNonWhitespace, LastLine, Left, Motion, Right, StartOfLine, Up,
-    WordBackward, WordEnd, WordForward,
+    AroundQuote, AroundWord, Down, EndOfLine, FirstLine, FirstNonWhitespace, InnerQuote, InnerWord,
+    LastLine, Left, Motion, Right, StartOfLine, Up, WordBackward, WordEnd, WordForward,
 };
 use crate::core::{Buffer, Cursor};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -23,6 +23,11 @@ pub enum MotionKind {
     FirstNonWhitespace,
     FirstLine,
     LastLine,
+    // Text objects
+    InnerWord,
+    AroundWord,
+    InnerQuote,
+    AroundQuote,
 }
 
 impl MotionKind {
@@ -42,8 +47,21 @@ impl MotionKind {
             MotionKind::FirstNonWhitespace => Box::new(FirstNonWhitespace),
             MotionKind::FirstLine => Box::new(FirstLine),
             MotionKind::LastLine => Box::new(LastLine),
+            MotionKind::InnerWord => Box::new(InnerWord),
+            MotionKind::AroundWord => Box::new(AroundWord),
+            MotionKind::InnerQuote => Box::new(InnerQuote),
+            MotionKind::AroundQuote => Box::new(AroundQuote),
         }
     }
+}
+
+/// Operator kinds for key actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum OperatorKind {
+    Delete,
+    Change,
+    Yank,
 }
 
 /// Actions that can be triggered by key presses.
@@ -52,6 +70,10 @@ impl MotionKind {
 pub enum KeyAction {
     /// Move cursor using a motion.
     Move(MotionKind),
+    /// Operator waiting for motion (d, c, y).
+    Operator(OperatorKind),
+    /// Line-wise operator (dd, cc, yy).
+    OperatorLine(OperatorKind),
     /// Enter insert mode.
     EnterInsert,
     /// Exit insert mode (Esc).
@@ -76,6 +98,22 @@ pub enum KeyAction {
     EnterCommand,
     /// Command input (for command line).
     CommandInput(String),
+    /// Enter visual mode (v).
+    EnterVisual,
+    /// Enter visual line mode (V).
+    EnterVisualLine,
+    /// Enter visual block mode (Ctrl-v).
+    EnterVisualBlock,
+    /// Exit visual mode (Esc).
+    ExitVisual,
+    /// Paste after cursor (p).
+    PasteAfter,
+    /// Paste before cursor (P).
+    PasteBefore,
+    /// Undo (u).
+    Undo,
+    /// Redo (Ctrl-r).
+    Redo,
     /// No action.
     None,
 }
@@ -87,6 +125,8 @@ pub struct InputHandler {
     command_buffer: String,
     /// Whether we're in command mode.
     in_command: bool,
+    /// Last key pressed (for double-tap detection).
+    last_key: Option<KeyCode>,
 }
 
 #[allow(dead_code)]
@@ -96,13 +136,16 @@ impl InputHandler {
         Self {
             command_buffer: String::new(),
             in_command: false,
+            last_key: None,
         }
     }
 
     /// Process the next key event.
     pub fn next_action(&mut self, buffer: &Buffer, cursor: &Cursor) -> KeyAction {
         if let Ok(Event::Key(key)) = event::read() {
-            self.process_key(key, buffer, cursor)
+            let action = self.process_key(key, buffer, cursor);
+            self.last_key = Some(key.code);
+            action
         } else {
             KeyAction::None
         }
@@ -116,6 +159,29 @@ impl InputHandler {
         }
 
         match (key.code, key.modifiers) {
+            // Operator keys (d, c, y) - check for double-tap first
+            (KeyCode::Char('d'), KeyModifiers::NONE) => {
+                if self.last_key == Some(KeyCode::Char('d')) {
+                    KeyAction::OperatorLine(OperatorKind::Delete)
+                } else {
+                    KeyAction::Operator(OperatorKind::Delete)
+                }
+            }
+            (KeyCode::Char('c'), KeyModifiers::NONE) => {
+                if self.last_key == Some(KeyCode::Char('c')) {
+                    KeyAction::OperatorLine(OperatorKind::Change)
+                } else {
+                    KeyAction::Operator(OperatorKind::Change)
+                }
+            }
+            (KeyCode::Char('y'), KeyModifiers::NONE) => {
+                if self.last_key == Some(KeyCode::Char('y')) {
+                    KeyAction::OperatorLine(OperatorKind::Yank)
+                } else {
+                    KeyAction::Operator(OperatorKind::Yank)
+                }
+            }
+
             // Movement keys (normal mode)
             (KeyCode::Char('h'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Left),
             (KeyCode::Char('l'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Right),
@@ -130,8 +196,11 @@ impl InputHandler {
             }
             (KeyCode::Char('$'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::EndOfLine),
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                // Could be gg - need to handle double key
-                KeyAction::None // Simplified for now
+                if self.last_key == Some(KeyCode::Char('g')) {
+                    KeyAction::Move(MotionKind::FirstLine)
+                } else {
+                    KeyAction::None // Wait for next key
+                }
             }
             (KeyCode::Char('G'), KeyModifiers::SHIFT) => KeyAction::Move(MotionKind::LastLine),
 
@@ -142,6 +211,19 @@ impl InputHandler {
             (KeyCode::Char('A'), KeyModifiers::SHIFT) => KeyAction::EnterInsert,
             (KeyCode::Char('o'), KeyModifiers::NONE) => KeyAction::EnterInsert,
             (KeyCode::Char('O'), KeyModifiers::SHIFT) => KeyAction::EnterInsert,
+
+            // Visual mode
+            (KeyCode::Char('v'), KeyModifiers::NONE) => KeyAction::EnterVisual,
+            (KeyCode::Char('V'), KeyModifiers::SHIFT) => KeyAction::EnterVisualLine,
+            (KeyCode::Char('v'), KeyModifiers::CONTROL) => KeyAction::EnterVisualBlock,
+
+            // Paste
+            (KeyCode::Char('p'), KeyModifiers::NONE) => KeyAction::PasteAfter,
+            (KeyCode::Char('P'), KeyModifiers::SHIFT) => KeyAction::PasteBefore,
+
+            // Undo/Redo
+            (KeyCode::Char('u'), KeyModifiers::NONE) => KeyAction::Undo,
+            (KeyCode::Char('r'), KeyModifiers::CONTROL) => KeyAction::Redo,
 
             // Command mode
             (KeyCode::Char(':'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
@@ -202,6 +284,43 @@ impl InputHandler {
             KeyCode::Delete => KeyAction::DeleteChar,
             _ => KeyAction::None,
         }
+    }
+
+    /// Handle visual mode keys.
+    pub fn process_visual_key(&mut self, key: KeyEvent) -> KeyAction {
+        let action = match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => KeyAction::ExitVisual,
+            (KeyCode::Char('v'), KeyModifiers::NONE) => KeyAction::ExitVisual,
+            (KeyCode::Char('V'), KeyModifiers::SHIFT) => KeyAction::ExitVisual,
+            // Movement keys in visual mode
+            (KeyCode::Char('h'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Left),
+            (KeyCode::Char('l'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Right),
+            (KeyCode::Char('j'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Down),
+            (KeyCode::Char('k'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Up),
+            (KeyCode::Char('w'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordForward),
+            (KeyCode::Char('b'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordBackward),
+            (KeyCode::Char('e'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordEnd),
+            (KeyCode::Char('0'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::StartOfLine),
+            (KeyCode::Char('^'), KeyModifiers::NONE) => {
+                KeyAction::Move(MotionKind::FirstNonWhitespace)
+            }
+            (KeyCode::Char('$'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::EndOfLine),
+            (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                if self.last_key == Some(KeyCode::Char('g')) {
+                    KeyAction::Move(MotionKind::FirstLine)
+                } else {
+                    KeyAction::None
+                }
+            }
+            (KeyCode::Char('G'), KeyModifiers::SHIFT) => KeyAction::Move(MotionKind::LastLine),
+            // Operators in visual mode
+            (KeyCode::Char('d'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Delete),
+            (KeyCode::Char('c'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Change),
+            (KeyCode::Char('y'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Yank),
+            _ => KeyAction::None,
+        };
+        self.last_key = Some(key.code);
+        action
     }
 
     /// Check if currently in command mode.

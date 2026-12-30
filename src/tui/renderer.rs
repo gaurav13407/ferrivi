@@ -15,6 +15,9 @@ pub enum Mode {
     Normal,
     Insert,
     Command,
+    Visual,
+    VisualLine,
+    VisualBlock,
 }
 
 #[allow(dead_code)]
@@ -24,6 +27,9 @@ impl Mode {
             Mode::Normal => "NORMAL",
             Mode::Insert => "INSERT",
             Mode::Command => "COMMAND",
+            Mode::Visual => "VISUAL",
+            Mode::VisualLine => "V-LINE",
+            Mode::VisualBlock => "V-BLOCK",
         }
     }
 }
@@ -67,6 +73,7 @@ impl Renderer {
         cursor: &Cursor,
         mode: Mode,
         command: Option<&str>,
+        visual_anchor: Option<&Cursor>,
     ) -> io::Result<()> {
         let (width, height) = terminal::size()?;
         let content_height = height.saturating_sub(2); // status line + command line
@@ -74,8 +81,8 @@ impl Renderer {
         // Clear screen
         queue!(self.stdout, Clear(ClearType::All))?;
 
-        // Render buffer lines
-        self.render_lines(buffer, cursor, content_height as usize)?;
+        // Render buffer lines with visual selection
+        self.render_lines(buffer, cursor, content_height as usize, visual_anchor, mode)?;
 
         // Render status line
         self.render_status_line(buffer, cursor, mode, width)?;
@@ -92,18 +99,36 @@ impl Renderer {
         Ok(())
     }
 
-    /// Render buffer lines with line numbers.
+    /// Render buffer lines with line numbers and visual selection.
     fn render_lines(
         &mut self,
         buffer: &Buffer,
         cursor: &Cursor,
         max_lines: usize,
+        visual_anchor: Option<&Cursor>,
+        mode: Mode,
     ) -> io::Result<()> {
         let line_count = buffer.len_lines().min(max_lines);
         let line_num_width = if self.show_line_numbers {
             (line_count.max(1)).to_string().len() + 1
         } else {
             0
+        };
+
+        // Determine visual selection range if in visual mode
+        let visual_range = if matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
+            visual_anchor.map(|anchor| {
+                let start = anchor.position;
+                let end = cursor.position;
+                // Ensure start <= end
+                if start > end {
+                    (end, start)
+                } else {
+                    (start, end)
+                }
+            })
+        } else {
+            None
         };
 
         for row in 0..line_count {
@@ -126,12 +151,66 @@ impl Renderer {
                 )?;
             }
 
-            // Line content
-            queue!(
-                self.stdout,
-                cursor::MoveTo(line_num_width as u16, row as u16),
-                Print(&line),
-            )?;
+            // Line content with visual selection highlighting
+            let is_visual = matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock);
+            let in_selection = visual_range
+                .map(|(start, end)| row >= start.row && row <= end.row)
+                .unwrap_or(false);
+
+            if is_visual && in_selection {
+                // Render with visual selection highlighting
+                let line_chars: Vec<char> = line.chars().collect();
+                let start_col = if row == visual_range.unwrap().0.row {
+                    visual_range.unwrap().0.col
+                } else {
+                    0
+                };
+                let end_col = if row == visual_range.unwrap().1.row {
+                    visual_range.unwrap().1.col.min(line_chars.len())
+                } else {
+                    line_chars.len()
+                };
+
+                // Render before selection
+                if start_col > 0 {
+                    let before: String = line_chars[..start_col].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo(line_num_width as u16, row as u16),
+                        Print(&before),
+                    )?;
+                }
+
+                // Render selection with reverse video
+                if end_col > start_col {
+                    let selected: String = line_chars[start_col..end_col].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo((line_num_width + start_col) as u16, row as u16),
+                        crossterm::style::SetBackgroundColor(crossterm::style::Color::White),
+                        crossterm::style::SetForegroundColor(crossterm::style::Color::Black),
+                        Print(&selected),
+                        ResetColor,
+                    )?;
+                }
+
+                // Render after selection
+                if end_col < line_chars.len() {
+                    let after: String = line_chars[end_col..].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo((line_num_width + end_col) as u16, row as u16),
+                        Print(&after),
+                    )?;
+                }
+            } else {
+                // Normal rendering
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(line_num_width as u16, row as u16),
+                    Print(&line),
+                )?;
+            }
         }
 
         // Fill remaining lines with ~

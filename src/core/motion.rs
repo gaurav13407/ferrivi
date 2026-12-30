@@ -373,6 +373,185 @@ impl Motion for DownCount {
     }
 }
 
+/// Motion: inner word (iw) - word without surrounding whitespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct InnerWord;
+
+#[allow(dead_code)]
+impl Motion for InnerWord {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        let mut new_cursor = *cursor;
+        let len = buffer.rope().len_chars();
+        let mut start = cursor.offset;
+        let mut end = cursor.offset;
+
+        if start >= len {
+            return new_cursor;
+        }
+
+        // Find start of word (move back to beginning of word)
+        while start > 0 {
+            let ch = buffer.rope().char(start - 1);
+            if ch.is_whitespace() {
+                break;
+            }
+            start -= 1;
+        }
+
+        // Find end of word (move forward to end of word)
+        while end < len {
+            let ch = buffer.rope().char(end);
+            if ch.is_whitespace() {
+                break;
+            }
+            end += 1;
+        }
+
+        new_cursor.set_offset(buffer.rope(), end);
+        new_cursor
+    }
+}
+
+/// Motion: around word (aw) - word with surrounding whitespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct AroundWord;
+
+#[allow(dead_code)]
+impl Motion for AroundWord {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        let mut new_cursor = *cursor;
+        let len = buffer.rope().len_chars();
+        let mut start = cursor.offset;
+        let mut end = cursor.offset;
+
+        if start >= len {
+            return new_cursor;
+        }
+
+        // Find start of word (move back to beginning of word)
+        while start > 0 {
+            let ch = buffer.rope().char(start - 1);
+            if ch.is_whitespace() {
+                break;
+            }
+            start -= 1;
+        }
+
+        // Find end of word (move forward to end of word)
+        while end < len {
+            let ch = buffer.rope().char(end);
+            if ch.is_whitespace() {
+                break;
+            }
+            end += 1;
+        }
+
+        // Include trailing whitespace
+        while end < len {
+            let ch = buffer.rope().char(end);
+            if !ch.is_whitespace() || ch == '\n' {
+                break;
+            }
+            end += 1;
+        }
+
+        new_cursor.set_offset(buffer.rope(), end);
+        new_cursor
+    }
+}
+
+/// Motion: inner quotes (i") - content inside quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct InnerQuote;
+
+#[allow(dead_code)]
+impl Motion for InnerQuote {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        let mut new_cursor = *cursor;
+        let len = buffer.rope().len_chars();
+        let start = cursor.offset;
+
+        if start >= len {
+            return new_cursor;
+        }
+
+        let quote_char = buffer.rope().char(start);
+        if quote_char != '"' && quote_char != '\'' && quote_char != '`' {
+            return new_cursor;
+        }
+
+        // Move past opening quote
+        let mut end = start + 1;
+
+        // Find closing quote
+        while end < len {
+            let ch = buffer.rope().char(end);
+            if ch == quote_char {
+                break;
+            }
+            end += 1;
+        }
+
+        // If we found closing quote, end is at the quote, not past it
+        if end < len && buffer.rope().char(end) == quote_char {
+            // end is at closing quote, we want to select up to it
+        } else {
+            // No closing quote found, just return cursor
+            return new_cursor;
+        }
+
+        new_cursor.set_offset(buffer.rope(), end);
+        new_cursor
+    }
+}
+
+/// Motion: around quotes (a") - content including quotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct AroundQuote;
+
+#[allow(dead_code)]
+impl Motion for AroundQuote {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        let mut new_cursor = *cursor;
+        let len = buffer.rope().len_chars();
+        let start = cursor.offset;
+        let mut end = cursor.offset;
+
+        if start >= len {
+            return new_cursor;
+        }
+
+        let quote_char = buffer.rope().char(start);
+        if quote_char != '"' && quote_char != '\'' && quote_char != '`' {
+            return new_cursor;
+        }
+
+        // Find closing quote
+        while end < len {
+            let ch = buffer.rope().char(end);
+            if ch == quote_char && end != start {
+                break;
+            }
+            end += 1;
+        }
+
+        // If we found closing quote, include it
+        if end < len && buffer.rope().char(end) == quote_char {
+            end += 1; // Include the closing quote
+        } else {
+            // No closing quote found, just return cursor
+            return new_cursor;
+        }
+
+        new_cursor.set_offset(buffer.rope(), end);
+        new_cursor
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +769,96 @@ mod tests {
         let cursor = Cursor::from_position(buffer.rope(), Position::new(1, 0));
         let new_cursor = Right.apply(&buffer, &cursor);
         assert_eq!(new_cursor.position, Position::new(1, 1));
+    }
+
+    #[test]
+    fn test_inner_word() {
+        let buffer = make_buffer("hello world test");
+        // Cursor in the middle of "world"
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 8));
+        let new_cursor = InnerWord.apply(&buffer, &cursor);
+        // Should move to end of "world" (position 11)
+        assert_eq!(new_cursor.position, Position::new(0, 11));
+    }
+
+    #[test]
+    fn test_inner_word_at_start() {
+        let buffer = make_buffer("hello world");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 0));
+        let new_cursor = InnerWord.apply(&buffer, &cursor);
+        // Should move to end of "hello" (position 5)
+        assert_eq!(new_cursor.position, Position::new(0, 5));
+    }
+
+    #[test]
+    fn test_around_word() {
+        let buffer = make_buffer("hello world test");
+        // Cursor in the middle of "world"
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 8));
+        let new_cursor = AroundWord.apply(&buffer, &cursor);
+        // Should move to end of "world " (position 12, including trailing space)
+        assert_eq!(new_cursor.position, Position::new(0, 12));
+    }
+
+    #[test]
+    fn test_around_word_at_end() {
+        let buffer = make_buffer("hello world");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 8));
+        let new_cursor = AroundWord.apply(&buffer, &cursor);
+        // Should move to end of "world" (position 11, no trailing space at end)
+        assert_eq!(new_cursor.position, Position::new(0, 11));
+    }
+
+    #[test]
+    fn test_inner_quote() {
+        let buffer = make_buffer("hello \"world\" test");
+        // Cursor on opening quote
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = InnerQuote.apply(&buffer, &cursor);
+        // Should move to closing quote (position 12)
+        assert_eq!(new_cursor.position, Position::new(0, 12));
+    }
+
+    #[test]
+    fn test_inner_quote_single() {
+        let buffer = make_buffer("hello 'world' test");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = InnerQuote.apply(&buffer, &cursor);
+        assert_eq!(new_cursor.position, Position::new(0, 12));
+    }
+
+    #[test]
+    fn test_inner_quote_backtick() {
+        let buffer = make_buffer("hello `world` test");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = InnerQuote.apply(&buffer, &cursor);
+        assert_eq!(new_cursor.position, Position::new(0, 12));
+    }
+
+    #[test]
+    fn test_inner_quote_no_closing() {
+        let buffer = make_buffer("hello \"world test");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = InnerQuote.apply(&buffer, &cursor);
+        // Should not move if no closing quote
+        assert_eq!(new_cursor.position, Position::new(0, 6));
+    }
+
+    #[test]
+    fn test_around_quote() {
+        let buffer = make_buffer("hello \"world\" test");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = AroundQuote.apply(&buffer, &cursor);
+        // Should move past closing quote (position 13)
+        assert_eq!(new_cursor.position, Position::new(0, 13));
+    }
+
+    #[test]
+    fn test_around_quote_no_closing() {
+        let buffer = make_buffer("hello \"world test");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 6));
+        let new_cursor = AroundQuote.apply(&buffer, &cursor);
+        // Should not move if no closing quote
+        assert_eq!(new_cursor.position, Position::new(0, 6));
     }
 }
