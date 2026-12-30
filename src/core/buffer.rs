@@ -242,6 +242,107 @@ impl Buffer {
     pub fn cursor_visual_col(&self, tab_width: usize) -> usize {
         self.visual_col(self.cursor.position, tab_width)
     }
+
+    /// Search for a pattern starting from a position.
+    /// Returns the start and end positions of the match.
+    pub fn search_forward(
+        &self,
+        pattern: &str,
+        start: Position,
+        case_sensitive: bool,
+    ) -> Option<(Position, Position)> {
+        if pattern.is_empty() {
+            return None;
+        }
+
+        let start_offset = Cursor::from_position(&self.rope, start).offset;
+        let text = self.rope.slice(start_offset..).to_string();
+        let haystack = if case_sensitive {
+            text
+        } else {
+            text.to_lowercase()
+        };
+        let needle = if case_sensitive {
+            pattern.to_string()
+        } else {
+            pattern.to_lowercase()
+        };
+
+        haystack.find(&needle).map(|idx| {
+            let match_start_offset = start_offset + idx;
+            let match_end_offset = match_start_offset + needle.chars().count();
+            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
+            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
+            (match_start, match_end)
+        })
+    }
+
+    /// Search backward for a pattern starting from a position.
+    /// Returns the start and end positions of the match.
+    pub fn search_backward(
+        &self,
+        pattern: &str,
+        start: Position,
+        case_sensitive: bool,
+    ) -> Option<(Position, Position)> {
+        if pattern.is_empty() {
+            return None;
+        }
+
+        let start_offset = Cursor::from_position(&self.rope, start).offset;
+        let text = self.rope.slice(..start_offset).to_string();
+        let haystack = if case_sensitive {
+            text
+        } else {
+            text.to_lowercase()
+        };
+        let needle = if case_sensitive {
+            pattern.to_string()
+        } else {
+            pattern.to_lowercase()
+        };
+
+        haystack.rfind(&needle).map(|idx| {
+            let match_start_offset = idx;
+            let match_end_offset = match_start_offset + needle.chars().count();
+            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
+            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
+            (match_start, match_end)
+        })
+    }
+
+    /// Find all occurrences of a pattern in the buffer.
+    /// Returns a list of (start, end) positions.
+    pub fn find_all(&self, pattern: &str, case_sensitive: bool) -> Vec<(Position, Position)> {
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+
+        let text = self.rope.to_string();
+        let haystack = if case_sensitive {
+            text
+        } else {
+            text.to_lowercase()
+        };
+        let needle = if case_sensitive {
+            pattern.to_string()
+        } else {
+            pattern.to_lowercase()
+        };
+
+        let mut results = Vec::new();
+        let mut start_idx = 0;
+        while let Some(idx) = haystack[start_idx..].find(&needle) {
+            let absolute_idx = start_idx + idx;
+            let match_start_offset = absolute_idx;
+            let match_end_offset = match_start_offset + needle.chars().count();
+            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
+            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
+            results.push((match_start, match_end));
+            start_idx = absolute_idx + 1;
+        }
+        results
+    }
 }
 
 #[allow(dead_code)]
@@ -429,5 +530,59 @@ mod tests {
         buffer.insert("X");
         assert_eq!(buffer.text(), "helXlo");
         assert_eq!(buffer.cursor().position, Position::new(0, 4));
+    }
+
+    #[test]
+    fn test_buffer_search_forward() {
+        let mut buffer = Buffer::new();
+        buffer.insert("hello world hello universe");
+
+        let result = buffer.search_forward("hello", Position::new(0, 0), true);
+        assert_eq!(result, Some((Position::new(0, 0), Position::new(0, 5))));
+
+        let result = buffer.search_forward("hello", Position::new(0, 6), true);
+        assert_eq!(result, Some((Position::new(0, 12), Position::new(0, 17))));
+
+        let result = buffer.search_forward("hello", Position::new(0, 18), true);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_buffer_search_backward() {
+        let mut buffer = Buffer::new();
+        buffer.insert("hello world hello universe");
+
+        let result = buffer.search_backward("hello", Position::new(0, 22), true);
+        assert_eq!(result, Some((Position::new(0, 12), Position::new(0, 17))));
+
+        let result = buffer.search_backward("hello", Position::new(0, 10), true);
+        assert_eq!(result, Some((Position::new(0, 0), Position::new(0, 5))));
+
+        let result = buffer.search_backward("hello", Position::new(0, 3), true);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_buffer_search_case_insensitive() {
+        let mut buffer = Buffer::new();
+        buffer.insert("Hello World HELLO universe");
+
+        let result = buffer.search_forward("hello", Position::new(0, 0), false);
+        assert_eq!(result, Some((Position::new(0, 0), Position::new(0, 5))));
+
+        let result = buffer.search_forward("HELLO", Position::new(0, 6), false);
+        assert_eq!(result, Some((Position::new(0, 12), Position::new(0, 17))));
+    }
+
+    #[test]
+    fn test_buffer_find_all() {
+        let mut buffer = Buffer::new();
+        buffer.insert("hello world hello universe hello");
+
+        let results = buffer.find_all("hello", true);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0], (Position::new(0, 0), Position::new(0, 5)));
+        assert_eq!(results[1], (Position::new(0, 12), Position::new(0, 17)));
+        assert_eq!(results[2], (Position::new(0, 27), Position::new(0, 32)));
     }
 }

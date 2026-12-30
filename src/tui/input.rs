@@ -114,6 +114,16 @@ pub enum KeyAction {
     Undo,
     /// Redo (Ctrl-r).
     Redo,
+    /// Search forward (/).
+    SearchForward,
+    /// Search backward (?).
+    SearchBackward,
+    /// Next search match (n).
+    SearchNext,
+    /// Previous search match (N).
+    SearchPrev,
+    /// Clear search highlight.
+    SearchClear,
     /// No action.
     None,
 }
@@ -224,6 +234,12 @@ impl InputHandler {
             // Undo/Redo
             (KeyCode::Char('u'), KeyModifiers::NONE) => KeyAction::Undo,
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => KeyAction::Redo,
+
+            // Search
+            (KeyCode::Char('/'), KeyModifiers::NONE) => KeyAction::SearchForward,
+            (KeyCode::Char('?'), KeyModifiers::NONE) => KeyAction::SearchBackward,
+            (KeyCode::Char('n'), KeyModifiers::NONE) => KeyAction::SearchNext,
+            (KeyCode::Char('N'), KeyModifiers::SHIFT) => KeyAction::SearchPrev,
 
             // Command mode
             (KeyCode::Char(':'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {

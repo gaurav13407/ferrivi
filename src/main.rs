@@ -61,6 +61,11 @@ struct Editor {
     registers: RegisterManager,
     // Undo/Redo system
     undo: UndoManager,
+    // Search state
+    search_query: Option<String>,
+    search_forward: bool,
+    search_matches: Vec<(Position, Position)>,
+    search_match_idx: Option<usize>,
 }
 
 /// Text object kind for two-key sequences (iw, aw, i", a").
@@ -97,6 +102,10 @@ impl Editor {
             visual_anchor: None,
             registers: RegisterManager::new(),
             undo: UndoManager::new(1000),
+            search_query: None,
+            search_forward: true,
+            search_matches: Vec::new(),
+            search_match_idx: None,
         })
     }
 
@@ -227,11 +236,19 @@ impl Editor {
         let start = self.cursor.position;
         let end_cursor = motion.apply(&self.buffer, &self.cursor);
         let end = end_cursor.position;
-        let (start_pos, end_pos) = if start > end { (end, start) } else { (start, end) };
+        let (start_pos, end_pos) = if start > end {
+            (end, start)
+        } else {
+            (start, end)
+        };
 
         let start_offset = Cursor::from_position(self.buffer.rope(), start_pos).offset;
         let end_offset = Cursor::from_position(self.buffer.rope(), end_pos).offset;
-        let deleted_text = self.buffer.rope().slice(start_offset..end_offset).to_string();
+        let deleted_text = self
+            .buffer
+            .rope()
+            .slice(start_offset..end_offset)
+            .to_string();
 
         let result = match op_kind {
             OperatorKind::Delete => {
@@ -368,6 +385,21 @@ impl Editor {
             }
             KeyAction::Redo => {
                 self.undo.redo(&mut self.buffer, &mut self.cursor);
+            }
+            KeyAction::SearchForward => {
+                self.start_search(true);
+            }
+            KeyAction::SearchBackward => {
+                self.start_search(false);
+            }
+            KeyAction::SearchNext => {
+                self.search_next();
+            }
+            KeyAction::SearchPrev => {
+                self.search_prev();
+            }
+            KeyAction::SearchClear => {
+                self.clear_search();
             }
             _ => {}
         }
@@ -511,7 +543,16 @@ impl Editor {
                         self.command_buffer.pop();
                     }
                     KeyCode::Enter => {
-                        self.execute_command(&self.command_buffer.clone());
+                        // Check if we're in search mode (command_buffer starts with / or ?)
+                        if self.command_buffer.starts_with('/')
+                            || self.command_buffer.starts_with('?')
+                        {
+                            let query = self.command_buffer[1..].to_string();
+                            self.search_query = Some(query);
+                            self.perform_search();
+                        } else {
+                            self.execute_command(&self.command_buffer.clone());
+                        }
                         self.command_buffer.clear();
                         self.mode = EditorMode::Normal;
                     }
@@ -675,6 +716,84 @@ impl Editor {
                 eprintln!("Unknown command: {}", cmd);
             }
         }
+    }
+
+    /// Start a search (forward or backward).
+    fn start_search(&mut self, forward: bool) {
+        self.mode = EditorMode::Command;
+        self.command_buffer.clear();
+        self.search_forward = forward;
+        if forward {
+            self.command_buffer.push('/');
+        } else {
+            self.command_buffer.push('?');
+        }
+    }
+
+    /// Perform the search with the current query.
+    fn perform_search(&mut self) {
+        if let Some(query) = &self.search_query {
+            if query.is_empty() {
+                return;
+            }
+            if self.search_forward {
+                self.search_matches = self.buffer.find_all(query, false);
+                // Find the first match after cursor
+                self.search_match_idx = self
+                    .search_matches
+                    .iter()
+                    .position(|(start, _)| *start > self.cursor.position);
+            } else {
+                self.search_matches = self.buffer.find_all(query, false);
+                // Find the last match before cursor
+                self.search_match_idx = self
+                    .search_matches
+                    .iter()
+                    .rposition(|(start, _)| *start < self.cursor.position);
+            }
+            if let Some(idx) = self.search_match_idx {
+                let (start, _) = self.search_matches[idx];
+                self.cursor.set_position(self.buffer.rope(), start);
+                self.buffer.set_cursor(start);
+            }
+        }
+    }
+
+    /// Go to next search match.
+    fn search_next(&mut self) {
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let idx = self.search_match_idx.unwrap_or(0);
+        let next_idx = (idx + 1) % self.search_matches.len();
+        self.search_match_idx = Some(next_idx);
+        let (start, _) = self.search_matches[next_idx];
+        self.cursor.set_position(self.buffer.rope(), start);
+        self.buffer.set_cursor(start);
+    }
+
+    /// Go to previous search match.
+    fn search_prev(&mut self) {
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let idx = self.search_match_idx.unwrap_or(0);
+        let prev_idx = if idx == 0 {
+            self.search_matches.len() - 1
+        } else {
+            idx - 1
+        };
+        self.search_match_idx = Some(prev_idx);
+        let (start, _) = self.search_matches[prev_idx];
+        self.cursor.set_position(self.buffer.rope(), start);
+        self.buffer.set_cursor(start);
+    }
+
+    /// Clear search highlight.
+    fn clear_search(&mut self) {
+        self.search_query = None;
+        self.search_matches.clear();
+        self.search_match_idx = None;
     }
 }
 

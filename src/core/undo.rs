@@ -1,6 +1,6 @@
 //! Undo/Redo system for the editor.
 
-use crate::core::{Buffer, Cursor, position::Position};
+use crate::core::{position::Position, Buffer, Cursor};
 use std::collections::VecDeque;
 
 /// An action that can be undone/redone.
@@ -8,10 +8,7 @@ use std::collections::VecDeque;
 #[allow(dead_code)]
 pub enum UndoAction {
     /// Insert text at a position.
-    Insert {
-        position: Position,
-        text: String,
-    },
+    Insert { position: Position, text: String },
     /// Delete text from a range.
     Delete {
         start: Position,
@@ -19,10 +16,7 @@ pub enum UndoAction {
         deleted_text: String,
     },
     /// Delete a line.
-    DeleteLine {
-        line: usize,
-        deleted_text: String,
-    },
+    DeleteLine { line: usize, deleted_text: String },
     /// Multiple actions grouped together (for compound operations).
     Group(Vec<UndoAction>),
 }
@@ -127,14 +121,22 @@ impl UndoManager {
             UndoAction::Insert { position, text } => {
                 buffer.insert_at(*position, text);
                 cursor.set_position(buffer.rope(), *position);
-                let new_offset = Cursor::from_position(buffer.rope(), *position).offset + text.len();
+                let new_offset =
+                    Cursor::from_position(buffer.rope(), *position).offset + text.len();
                 cursor.set_offset(buffer.rope(), new_offset);
             }
-            UndoAction::Delete { start, end, deleted_text: _ } => {
+            UndoAction::Delete {
+                start,
+                end,
+                deleted_text: _,
+            } => {
                 let _ = buffer.delete(*start, *end);
                 cursor.set_position(buffer.rope(), *start);
             }
-            UndoAction::DeleteLine { line, deleted_text: _ } => {
+            UndoAction::DeleteLine {
+                line,
+                deleted_text: _,
+            } => {
                 let _ = buffer.delete_line(*line);
                 let new_line = *line.min(&buffer.len_lines().saturating_sub(1));
                 cursor.set_position(buffer.rope(), Position::new(new_line, 0));
@@ -159,7 +161,11 @@ impl UndoManager {
                 let _ = buffer.delete(start, end);
                 cursor.set_position(buffer.rope(), *position);
             }
-            UndoAction::Delete { start, end: _, deleted_text } => {
+            UndoAction::Delete {
+                start,
+                end: _,
+                deleted_text,
+            } => {
                 // Inverse of delete is insert
                 buffer.insert_at(*start, deleted_text);
                 cursor.set_position(buffer.rope(), *start);
@@ -248,7 +254,9 @@ mod tests {
             end: Position::new(0, 11),
             deleted_text,
         });
-        buffer.delete(Position::new(0, 5), Position::new(0, 11)).unwrap();
+        buffer
+            .delete(Position::new(0, 5), Position::new(0, 11))
+            .unwrap();
         cursor.set_position(buffer.rope(), Position::new(0, 5));
 
         assert_eq!(buffer.text(), "hello");
