@@ -109,7 +109,7 @@ impl InputHandler {
     }
 
     /// Process a key event into an action.
-    fn process_key(&mut self, key: KeyEvent, _buffer: &Buffer, _cursor: &Cursor) -> KeyAction {
+    pub fn process_key(&mut self, key: KeyEvent, _buffer: &Buffer, _cursor: &Cursor) -> KeyAction {
         // If in command mode, handle command input
         if self.in_command {
             return self.process_command_key(key);
