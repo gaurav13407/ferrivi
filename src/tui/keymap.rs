@@ -67,6 +67,7 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("search_backward", SearchBackward),
         ("search_next", SearchNext),
         ("search_prev", SearchPrev),
+        ("file_manager", FileManager),
         ("save", Save),
         ("quit", Quit),
         ("exit_insert", ExitInsert),
@@ -167,6 +168,8 @@ impl Default for Keymap {
             map.sequences
                 .insert(vec![(code, M::NONE), (code, M::NONE)], action);
         }
+        map.bind_sequence(vec![(C(' '), M::NONE), (C('f'), M::NONE)], "file_manager")
+            .expect("default file manager binding must be valid");
         map
     }
 }
@@ -380,6 +383,20 @@ pub fn format_key((code, modifiers): (KeyCode, KeyModifiers)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_manager_shortcut_preserves_find_character() {
+        let map = Keymap::default();
+        let plain = KeyModifiers::NONE;
+        assert_eq!(
+            map.resolve(KeyEvent::new(KeyCode::Char('f'), plain)),
+            Some(KeyAction::Find(crate::core::find::FindKind::Forward))
+        );
+        assert_eq!(
+            map.resolve_sequence(&[(KeyCode::Char(' '), plain), (KeyCode::Char('f'), plain)]),
+            Some(KeyAction::FileManager)
+        );
+    }
 
     #[test]
     fn defaults_and_rebinding() {

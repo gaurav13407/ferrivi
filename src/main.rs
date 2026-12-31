@@ -88,6 +88,7 @@ struct Editor {
     pending_navigation: Option<(u64, lsp::QueryKind, u64, usize)>,
     rename_plan: Option<Vec<navigation::FileEdit>>,
     finder: Option<navigation::Finder>,
+    browser: Option<navigation::Browser>,
     jumps: Vec<(std::path::PathBuf, Position)>,
 }
 
@@ -191,6 +192,7 @@ impl Editor {
             pending_navigation: None,
             rename_plan: None,
             finder: None,
+            browser: None,
             jumps: Vec::new(),
         })
     }
@@ -200,6 +202,10 @@ impl Editor {
         while !self.quit {
             self.poll_lsp();
             self.poll_completion();
+            if self.browser.is_some() {
+                self.handle_browser()?;
+                continue;
+            }
             if self.finder.is_some() {
                 self.handle_finder()?;
                 continue;
@@ -699,6 +705,7 @@ impl Editor {
             KeyAction::SearchNext => self.search_next(),
             KeyAction::SearchPrev => self.search_prev(),
             KeyAction::SearchClear => self.clear_search(),
+            KeyAction::FileManager => self.open_browser(),
             _ => {}
         }
     }
@@ -1129,6 +1136,7 @@ impl Editor {
             return;
         }
         match cmd.trim() {
+            "explore" => self.open_browser(),
             "definition" => self.query_navigation(lsp::QueryKind::Definition, None),
             "hover" => self.query_navigation(lsp::QueryKind::Hover, None),
             "rename" => self.message = Some("Usage: :rename new_name".into()),
@@ -1249,6 +1257,94 @@ impl Editor {
             self.pending_navigation = Some((id, kind, revision, cursor.offset));
             self.message = Some("Requesting language server result".into());
         }
+    }
+
+    fn open_browser(&mut self) {
+        let directory = self
+            .active_buffer()
+            .file_path()
+            .and_then(|path| path.parent())
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(std::path::Path::to_owned)
+            .or_else(|| std::env::current_dir().ok());
+        match directory.map(navigation::Browser::open) {
+            Some(Ok(browser)) => self.browser = Some(browser),
+            Some(Err(error)) => self.message = Some(format!("File manager: {error:#}")),
+            None => self.message = Some("Cannot determine current directory".into()),
+        }
+    }
+
+    fn handle_browser(&mut self) -> Result<()> {
+        let Some(mut browser) = self.browser.take() else {
+            return Ok(());
+        };
+        let (_, height) = crossterm::terminal::size()?;
+        let lines: Vec<_> = browser
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                format!(
+                    "{} {}{}",
+                    if i == browser.selected { ">" } else { " " },
+                    entry.path.file_name().unwrap_or_default().to_string_lossy(),
+                    if entry.directory { "/" } else { "" }
+                )
+            })
+            .collect();
+        let offset = browser
+            .selected
+            .saturating_sub((height as usize).saturating_sub(3));
+        self.renderer.render_list(
+            &format!(
+                "Files  Enter open  Backspace parent  q close | {}",
+                browser.directory.display()
+            ),
+            &lines,
+            offset,
+            height as usize,
+        )?;
+        if event::poll(std::time::Duration::from_millis(50))? {
+            if let Event::Key(key) = event::read()? {
+                let result = match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        browser.move_selection(true);
+                        Ok(())
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        browser.move_selection(false);
+                        Ok(())
+                    }
+                    KeyCode::Backspace | KeyCode::Char('h') => browser.parent(),
+                    KeyCode::Enter | KeyCode::Char('l') => {
+                        if let Some(entry) = browser.entries.get(browser.selected).cloned() {
+                            if entry.directory {
+                                browser.chdir(entry.path)
+                            } else {
+                                match self.open_location(
+                                    &entry.path,
+                                    lsp_types::Position::new(0, 0),
+                                    true,
+                                ) {
+                                    Ok(()) => return Ok(()),
+                                    Err(error) => Err(error),
+                                }
+                            }
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    _ => Ok(()),
+                };
+                if let Err(error) = result {
+                    self.message = Some(format!("File manager: {error:#}"));
+                    return Ok(());
+                }
+            }
+        }
+        self.browser = Some(browser);
+        Ok(())
     }
 
     fn navigation_result(
@@ -1778,6 +1874,7 @@ mod tests {
             pending_navigation: None,
             rename_plan: None,
             finder: None,
+            browser: None,
             jumps: Vec::new(),
         }
     }

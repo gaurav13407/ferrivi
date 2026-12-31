@@ -430,3 +430,99 @@ mod tests {
         assert_eq!(finder.selected, 0);
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct BrowserEntry {
+    pub path: PathBuf,
+    pub directory: bool,
+}
+
+pub struct Browser {
+    pub directory: PathBuf,
+    pub entries: Vec<BrowserEntry>,
+    pub selected: usize,
+}
+
+impl Browser {
+    pub fn open(directory: PathBuf) -> Result<Self> {
+        let directory = directory.canonicalize()?;
+        let mut browser = Self {
+            directory: directory.clone(),
+            entries: Vec::new(),
+            selected: 0,
+        };
+        browser.chdir(directory)?;
+        Ok(browser)
+    }
+
+    pub fn chdir(&mut self, directory: PathBuf) -> Result<()> {
+        let entries = std::fs::read_dir(&directory)
+            .with_context(|| format!("Reading {}", directory.display()))?;
+        let mut next = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let directory = entry.file_type()?.is_dir();
+            next.push(BrowserEntry {
+                path: entry.path(),
+                directory,
+            });
+        }
+        next.sort_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| {
+                    a.path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_lowercase())
+                        .cmp(
+                            &b.path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_lowercase()),
+                        )
+                })
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        self.directory = directory;
+        self.entries = next;
+        self.selected = 0;
+        Ok(())
+    }
+
+    pub fn move_selection(&mut self, down: bool) {
+        if down {
+            self.selected = (self.selected + 1).min(self.entries.len().saturating_sub(1));
+        } else {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    pub fn parent(&mut self) -> Result<()> {
+        if let Some(parent) = self.directory.parent() {
+            self.chdir(parent.to_owned())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[test]
+    fn browser_sorts_navigates_and_preserves_directory_on_error() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        std::fs::write(dir.path().join("a.rs"), "").unwrap();
+        let mut browser = Browser::open(dir.path().to_owned()).unwrap();
+        assert!(browser.entries[0].directory);
+        browser.move_selection(true);
+        assert_eq!(browser.selected, 1);
+        let folder = browser.entries[0].path.clone();
+        browser.chdir(folder.clone()).unwrap();
+        assert!(browser.entries.is_empty());
+        assert!(browser.chdir(folder.join("missing")).is_err());
+        assert_eq!(browser.directory, folder);
+        browser.parent().unwrap();
+        assert_eq!(browser.entries.len(), 2);
+    }
+}

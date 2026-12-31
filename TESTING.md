@@ -82,3 +82,7 @@ On macOS arm64, offline locked tests passed 171 with 1 ignored, along with forma
 ## Milestone 8 verification
 
 Offline locked tests cover navigation result formats, UTF-16 rename edits, changed-file rejection, undo, file discovery ranking and an in-memory LSP query. A macOS arm64 PTY test with a project-local fixture server exercised hover, definition, back, rename preview, apply and save. Another exercised fuzzy filtering, opening and returning. Production language servers and Windows/Linux execution remain unverified.
+
+## Terminal usability follow-up
+
+On macOS arm64, a project-local PTY smoke test confirmed block and blinking-bar cursor escape sequences, zero output during idle periods in Normal and Insert modes, and opening the directory browser with Space f. Actual cursor appearance depends on the terminal. Windows and Linux terminal behavior remains unverified.

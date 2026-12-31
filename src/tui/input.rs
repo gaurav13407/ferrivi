@@ -144,6 +144,7 @@ pub enum KeyAction {
     SearchPrev,
     /// Clear search highlight.
     SearchClear,
+    FileManager,
     DeleteChars,
     ReplaceChar,
     JoinLines,

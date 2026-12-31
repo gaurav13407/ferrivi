@@ -3,6 +3,7 @@
 [keys.normal]
 "space w" = "save"
 "space q" = "quit"
+"space f" = "file_manager"
 
 [keys.insert]
 # "ctrl-s" = "exit_insert"

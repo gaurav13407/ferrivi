@@ -29,6 +29,12 @@ Edit [keymaps.toml](keymaps.toml) in the working directory. The file overrides b
 
 Normal and visual mappings support space-separated sequences. Insert, command and window mappings use single strokes. Supported named keys include space, esc, enter, backspace, delete, tab and arrows. Prefix a key with ctrl-, alt- or shift- for modifiers. Use `:keymaps` to discover action names. Invalid actions, duplicate bindings and conflicting prefixes produce a line-numbered error. A failed reload keeps the previous mappings. The parser supports the quoted string and section subset shown here, without TOML escape sequences.
 
+## Cursor and file manager
+
+Normal mode uses a steady block cursor. Insert mode requests a blinking bar cursor. Cursor shape and blinking depend on terminal support. The status line also displays the current mode.
+
+Press Space then f in Normal mode, or run `:explore`, to browse the current file's directory. Use j/k or arrow keys to select, Enter or l to open, Backspace or h for the parent, and q or Escape to close. The existing `f` character-search command remains available. To bind the browser directly to `f`, add `"f" = "file_manager"` under `[keys.normal]` in keymaps.toml and run `:reloadkeys`.
+
 ## Language servers
 
 For a file-backed buffer, use `:lspstart executable [arguments]` to start an already available language server. Double quotes group arguments containing spaces. Commands are executed directly without a shell. For example, `:lspstart rust-analyzer` starts that executable if it is on your PATH.

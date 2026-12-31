@@ -98,3 +98,8 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Added rename previews and explicit application with UTF-16 range validation, workspace bounds and changed-file checks. Other files are written on apply; current-buffer edits remain undoable and require saving.
 - Added a background file finder with fuzzy ranking and keyboard selection.
 - Local offline checks and fixture-server terminal tests passed on macOS arm64. Production server and Windows/Linux execution remain unverified.
+
+## Terminal usability follow-up
+- Normal mode requests a steady block and Insert mode a blinking bar. The status line continues to identify the mode.
+- Rendering skips unchanged frames, batches output and clears the screen only when layout or overlay geometry changes.
+- Space f and :explore open a directory browser. The file finder remains available through :files.

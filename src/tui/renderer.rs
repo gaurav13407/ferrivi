@@ -10,10 +10,11 @@ use crossterm::{
     style::{Print, ResetColor, SetForegroundColor},
     terminal::{self, Clear, ClearType},
 };
-use std::io::{self, Write};
+use std::hash::{Hash, Hasher};
+use std::io::{self, BufWriter, Write};
 
 /// Editor mode for display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub enum Mode {
     Normal,
@@ -41,11 +42,15 @@ impl Mode {
 /// Renderer handles drawing the editor to the terminal.
 #[allow(dead_code)]
 pub struct Renderer {
-    stdout: io::Stdout,
+    stdout: BufWriter<io::Stdout>,
     tab_width: usize,
     show_line_numbers: bool,
     terminal_active: bool,
     syntax: Syntax,
+    last_frame: Option<u64>,
+    last_geometry: Option<u64>,
+    last_list: Option<u64>,
+    cursor_mode: Option<Mode>,
 }
 
 #[allow(dead_code)]
@@ -56,22 +61,30 @@ impl Renderer {
         terminal::enable_raw_mode()?;
         execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
         Ok(Self {
-            stdout,
+            stdout: BufWriter::with_capacity(256 * 1024, stdout),
             tab_width: 4,
             show_line_numbers: true,
             terminal_active: true,
             syntax: Syntax::default(),
+            last_frame: None,
+            last_geometry: None,
+            last_list: None,
+            cursor_mode: None,
         })
     }
 
     #[cfg(test)]
     pub fn for_test() -> Self {
         Self {
-            stdout: io::stdout(),
+            stdout: BufWriter::with_capacity(256 * 1024, io::stdout()),
             tab_width: 4,
             show_line_numbers: true,
             terminal_active: false,
             syntax: Syntax::default(),
+            last_frame: None,
+            last_geometry: None,
+            last_list: None,
+            cursor_mode: None,
         }
     }
 
@@ -277,10 +290,14 @@ impl Renderer {
         let position = format!("{}:{}", cursor.position.row + 1, cursor.position.col + 1);
         let line_info = format!("{}/{}", cursor.position.row + 1, buffer.len_lines());
 
-        let left = format!(" {} {} {} ", mode_str, file_name, modified);
-        let right = format!(" {} {} ", position, line_info);
-
-        let padding = (width as usize).saturating_sub(left.len() + right.len());
+        let right = clip_to_width(&format!(" {} {} ", position, line_info), width as usize);
+        let right_width = unicode_width::UnicodeWidthStr::width(right.as_str());
+        let left = clip_to_width(
+            &format!(" {} {} {} ", mode_str, file_name, modified),
+            (width as usize).saturating_sub(right_width),
+        );
+        let padding = (width as usize)
+            .saturating_sub(unicode_width::UnicodeWidthStr::width(left.as_str()) + right_width);
         let middle = if padding > 0 {
             " ".repeat(padding)
         } else {
@@ -290,6 +307,7 @@ impl Renderer {
         queue!(
             self.stdout,
             cursor::MoveTo(0, status_row),
+            Clear(ClearType::CurrentLine),
             crossterm::style::SetBackgroundColor(crossterm::style::Color::DarkGrey),
             crossterm::style::SetForegroundColor(crossterm::style::Color::White),
             Print(&left),
@@ -305,11 +323,7 @@ impl Renderer {
     fn render_command_line(&mut self, command: &str, width: u16, height: u16) -> io::Result<()> {
         let cmd_row = height.saturating_sub(1);
         let display = format!(":{}", command);
-        let truncated = if display.len() > width as usize {
-            &display[..width as usize]
-        } else {
-            &display
-        };
+        let truncated = clip_to_width(&display, width as usize);
 
         queue!(
             self.stdout,
@@ -358,6 +372,7 @@ impl Renderer {
         }
         execute!(
             self.stdout,
+            cursor::SetCursorStyle::DefaultUserShape,
             terminal::LeaveAlternateScreen,
             cursor::Show,
             ResetColor,
@@ -385,12 +400,21 @@ impl Renderer {
         height: usize,
     ) -> io::Result<()> {
         let (width, _) = terminal::size()?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (title, lines, offset, width, height).hash(&mut hash);
+        let fingerprint = hash.finish();
+        if self.last_list == Some(fingerprint) {
+            return Ok(());
+        }
+        self.last_frame = None;
+        self.last_geometry = None;
+        self.cursor_mode = None;
         queue!(
             self.stdout,
             Clear(ClearType::All),
             cursor::Hide,
             cursor::MoveTo(0, 0),
-            Print(title.chars().take(width as usize).collect::<String>())
+            Print(clip_to_width(title, width as usize))
         )?;
         for (row, line) in lines
             .iter()
@@ -398,14 +422,16 @@ impl Renderer {
             .take(height.saturating_sub(1))
             .enumerate()
         {
-            let line: String = line.chars().take(width as usize).collect();
+            let line = clip_to_width(line, width as usize);
             queue!(
                 self.stdout,
                 cursor::MoveTo(0, (row + 1) as u16),
                 Print(line)
             )?;
         }
-        self.stdout.flush()
+        self.stdout.flush()?;
+        self.last_list = Some(fingerprint);
+        Ok(())
     }
 
     /// Render multiple windows.
@@ -419,13 +445,48 @@ impl Renderer {
         completion: Option<(&[String], usize)>,
     ) -> io::Result<()> {
         let (width, height) = size;
+        let mut geometry = std::collections::hash_map::DefaultHasher::new();
+        size.hash(&mut geometry);
+        self.show_line_numbers.hash(&mut geometry);
+        for window in windows.windows() {
+            (window.id, window.position, window.width, window.height).hash(&mut geometry);
+        }
+        let geometry = geometry.finish();
+        let mut frame = std::collections::hash_map::DefaultHasher::new();
+        (geometry, mode, command, self.tab_width).hash(&mut frame);
+        visual_anchor.map(|cursor| cursor.position).hash(&mut frame);
+        completion.hash(&mut frame);
+        for window in windows.windows() {
+            (
+                window.active,
+                window.cursor.position,
+                window.buffer.revision(),
+                window.buffer.is_modified(),
+                window.buffer.file_path(),
+            )
+                .hash(&mut frame);
+        }
+        let frame = frame.finish();
+        if self.last_frame == Some(frame) {
+            return Ok(());
+        }
+        self.last_list = None;
         if let Some(window) = windows.active_window() {
             self.syntax.update(&window.buffer);
         }
         let content_height = height.saturating_sub(2); // status line + command line
 
-        // Clear screen
-        queue!(self.stdout, Clear(ClearType::All))?;
+        if self.last_geometry != Some(geometry) {
+            queue!(self.stdout, Clear(ClearType::All))?;
+        }
+        if self.cursor_mode != Some(mode) {
+            let style = if mode == Mode::Insert {
+                cursor::SetCursorStyle::BlinkingBar
+            } else {
+                cursor::SetCursorStyle::SteadyBlock
+            };
+            queue!(self.stdout, style)?;
+        }
 
         // Render each window
         for window in windows.windows() {
@@ -449,6 +510,12 @@ impl Renderer {
         // Render command line if present
         if let Some(cmd) = command {
             self.render_command_line(cmd, width as u16, height as u16)?;
+        } else if height > 0 {
+            queue!(
+                self.stdout,
+                cursor::MoveTo(0, (height - 1) as u16),
+                Clear(ClearType::CurrentLine)
+            )?;
         }
 
         // Position cursor in active window
@@ -457,6 +524,9 @@ impl Renderer {
         }
 
         self.stdout.flush()?;
+        self.last_frame = Some(frame);
+        self.last_geometry = Some(geometry);
+        self.cursor_mode = Some(mode);
         Ok(())
     }
 
@@ -594,6 +664,10 @@ impl Renderer {
             if available == 0 {
                 continue;
             }
+            queue!(
+                self.stdout,
+                cursor::MoveTo((win_col + line_num_width) as u16, screen_row as u16)
+            )?;
             let line = buffer.line(buffer_row).unwrap_or_default();
             let mut used = 0;
             let mut runs: Vec<(bool, Option<Kind>, String)> = Vec::new();
@@ -657,6 +731,9 @@ impl Renderer {
                 }
                 queue!(self.stdout, Print(text), ResetColor)?;
             }
+            if used < available {
+                queue!(self.stdout, Print(" ".repeat(available - used)))?;
+            }
         }
 
         // Fill remaining lines in window with ~
@@ -673,6 +750,10 @@ impl Renderer {
                     Print(format!("{:>width$} ", "~", width = line_num_width - 1)),
                     ResetColor,
                 )?;
+                queue!(
+                    self.stdout,
+                    Print(" ".repeat(win_width.saturating_sub(line_num_width)))
+                )?;
             } else {
                 queue!(
                     self.stdout,
@@ -681,6 +762,7 @@ impl Renderer {
                     Print("~"),
                     ResetColor,
                 )?;
+                queue!(self.stdout, Print(" ".repeat(win_width.saturating_sub(1))))?;
             }
         }
 
@@ -752,6 +834,22 @@ impl Drop for Renderer {
 }
 
 /// Calculate visual column for cursor position.
+fn clip_to_width(text: &str, width: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .filter(|ch| !ch.is_control())
+        .take_while(|ch| {
+            let next = unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(0);
+            if used + next > width {
+                return false;
+            }
+            used += next;
+            true
+        })
+        .collect()
+}
+
+/// Calculate visual column for cursor.
 fn buffer_visual_col(cursor: &Cursor, line_num_width: usize) -> usize {
     // Simplified: just use logical column for now
     // TODO: Account for tabs and wide characters
@@ -761,6 +859,12 @@ fn buffer_visual_col(cursor: &Cursor, line_num_width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipping_respects_unicode_terminal_width() {
+        assert_eq!(clip_to_width("a🙂é", 3), "a🙂");
+        assert_eq!(clip_to_width("é\nabc", 2), "éa");
+    }
 
     #[test]
     #[ignore] // Requires a real terminal
