@@ -122,7 +122,7 @@ impl UndoManager {
                 buffer.insert_at(*position, text);
                 cursor.set_position(buffer.rope(), *position);
                 let new_offset =
-                    Cursor::from_position(buffer.rope(), *position).offset + text.len();
+                    Cursor::from_position(buffer.rope(), *position).offset + text.chars().count();
                 cursor.set_offset(buffer.rope(), new_offset);
             }
             UndoAction::Delete {
@@ -155,7 +155,7 @@ impl UndoManager {
             UndoAction::Insert { position, text } => {
                 // Inverse of insert is delete
                 let start_offset = Cursor::from_position(buffer.rope(), *position).offset;
-                let end_offset = start_offset + text.len();
+                let end_offset = start_offset + text.chars().count();
                 let start = *position;
                 let end = Cursor::from_offset(buffer.rope(), end_offset).position;
                 let _ = buffer.delete(start, end);
@@ -173,7 +173,6 @@ impl UndoManager {
             UndoAction::DeleteLine { line, deleted_text } => {
                 // Inverse of delete line is insert line
                 buffer.insert_at(Position::new(*line, 0), deleted_text);
-                buffer.insert_at(Position::new(*line, 0), "\n");
                 cursor.set_position(buffer.rope(), Position::new(*line, 0));
             }
             UndoAction::Group(actions) => {
@@ -217,6 +216,44 @@ mod tests {
         let mut buffer = Buffer::new();
         buffer.insert(text);
         buffer
+    }
+
+    #[test]
+    fn delete_middle_line_round_trips() {
+        let mut buffer = make_buffer("one two\nthree four\nfive six");
+        let mut cursor = buffer.cursor();
+        let mut undo = UndoManager::default();
+        let deleted_text = buffer.line_slice(1).unwrap().to_string();
+        undo.record(UndoAction::DeleteLine {
+            line: 1,
+            deleted_text,
+        });
+        buffer.delete_line(1).unwrap();
+        assert_eq!(buffer.text(), "one two\nfive six");
+        undo.undo(&mut buffer, &mut cursor);
+        assert_eq!(buffer.text(), "one two\nthree four\nfive six");
+        undo.redo(&mut buffer, &mut cursor);
+        assert_eq!(buffer.text(), "one two\nfive six");
+    }
+
+    #[test]
+    fn insert_session_undoes_all_unicode_characters() {
+        let mut buffer = make_buffer("alpha beta");
+        let mut cursor = Cursor::origin();
+        let mut undo = UndoManager::default();
+        undo.start_group();
+        for (col, ch) in ['X', 'Y', 'é'].into_iter().enumerate() {
+            let position = Position::new(0, col);
+            let text = ch.to_string();
+            buffer.insert_at(position, &text);
+            undo.record(UndoAction::Insert { position, text });
+        }
+        undo.end_group();
+        assert_eq!(buffer.text(), "XYéalpha beta");
+        undo.undo(&mut buffer, &mut cursor);
+        assert_eq!(buffer.text(), "alpha beta");
+        undo.redo(&mut buffer, &mut cursor);
+        assert_eq!(buffer.text(), "XYéalpha beta");
     }
 
     #[test]

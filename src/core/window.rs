@@ -62,9 +62,19 @@ impl Window {
 
     /// Get the window's visible area (for scrolling).
     pub fn visible_range(&self) -> (usize, usize) {
-        let start = self.cursor.position.row.saturating_sub(self.height / 2);
-        let end = (start + self.height).min(self.buffer.len_lines());
-        (start, end)
+        self.visible_range_for_height(self.height)
+    }
+
+    /// Return buffer rows visible in a viewport of the given height.
+    pub fn visible_range_for_height(&self, height: usize) -> (usize, usize) {
+        let lines = self.buffer.len_lines();
+        let start = self
+            .cursor
+            .position
+            .row
+            .saturating_sub(height / 2)
+            .min(lines.saturating_sub(height));
+        (start, start.saturating_add(height).min(lines))
     }
 }
 
@@ -318,6 +328,19 @@ pub enum FocusDirection {
 mod tests {
     use super::*;
     use crate::core::Buffer;
+
+    #[test]
+    fn viewport_follows_far_cursor() {
+        let mut buffer = Buffer::new();
+        buffer.insert(&"line\n".repeat(100_000));
+        let mut window = Window::new(Rc::new(buffer), 24, 80, (0, 0));
+        window.set_cursor(Position::new(99_998, 0));
+        let (start, end) = window.visible_range_for_height(22);
+        assert!(start <= 99_998 && 99_998 < end);
+        assert!(start > 99_970);
+        window.set_cursor(Position::origin());
+        assert_eq!(window.visible_range_for_height(22), (0, 22));
+    }
 
     #[test]
     fn test_window_new() {

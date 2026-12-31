@@ -44,7 +44,11 @@ impl Buffer {
     /// Open a file into a new buffer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let content = std::fs::read_to_string(path)?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
         let rope = Rope::from_str(&content);
         Ok(Self {
             rope,
@@ -360,10 +364,22 @@ mod tests {
     use tempfile::NamedTempFile;
 
     fn make_temp_file(content: &str) -> NamedTempFile {
-        let mut file = NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new_in(".").unwrap();
         file.write_all(content.as_bytes()).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn opening_new_file_preserves_path_for_save() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let path = dir.path().join("new.txt");
+        let mut buffer = Buffer::open(&path).unwrap();
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.file_path(), Some(path.as_path()));
+        buffer.insert("hello");
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "hello");
     }
 
     #[test]
@@ -467,7 +483,7 @@ mod tests {
 
     #[test]
     fn test_buffer_save() {
-        let mut file = NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new_in(".").unwrap();
         let path = file.path().to_path_buf();
         drop(file);
 
@@ -485,7 +501,7 @@ mod tests {
         let mut buffer = Buffer::open("Cargo.toml").unwrap(); // exists
         let original_path = buffer.file_path().unwrap().to_path_buf();
 
-        let mut file = NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new_in(".").unwrap();
         let new_path = file.path().to_path_buf();
         drop(file);
 

@@ -26,3 +26,13 @@ Extend milestone 2 with insertion variants and keymap support across modes, then
 - Insert and visual keys now resolve through independent named keymaps. Text entry retains Unicode character fallback. Rebinding tests pass. Command-line bindings and prefix handling remain unfinished.
 - Command-line editing keys now use a named keymap with tests. Configuration loading remains pending until milestone 3.
 - Default two-key bindings for gg, dd, cc and yy now live in the keymap. General configurable sequences and conflict handling remain pending.
+
+## Regression repair plan
+- [x] Open nonexistent paths as new buffers, preserving the save path.
+- [x] Fix middle-line undo and group insert sessions, with Unicode coverage.
+- [x] Render the viewport around the active cursor and test far-line navigation.
+- [ ] Implement counted line operators, including the reported 2dd case.
+- [ ] Complete configurable mode keymaps, listing and reload commands.
+- [ ] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
+
+Manual observations and their limitations are recorded in [TESTING.md](TESTING.md).

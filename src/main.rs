@@ -291,6 +291,7 @@ impl Editor {
         self.set_cursor(result.cursor.position);
         self.registers.set_unnamed(result.text, result.linewise);
         if matches!(op, OperatorKind::Change) {
+            self.undo.start_group();
             self.mode = EditorMode::Insert;
         }
     }
@@ -313,7 +314,11 @@ impl Editor {
                 let cursor = *self.active_cursor();
                 let line = cursor.position.row;
                 if !matches!(op, OperatorKind::Yank) {
-                    let deleted_text = self.active_buffer().line(line).unwrap_or_default();
+                    let deleted_text = self
+                        .active_buffer()
+                        .line_slice(line)
+                        .map(|slice| slice.to_string())
+                        .unwrap_or_default();
                     self.undo
                         .record(UndoAction::DeleteLine { line, deleted_text });
                 }
@@ -326,6 +331,7 @@ impl Editor {
                 self.set_cursor(result.cursor.position);
                 self.registers.set_unnamed(result.text, result.linewise);
                 if matches!(op, OperatorKind::Change) {
+                    self.undo.start_group();
                     self.mode = EditorMode::Insert;
                 }
             }
@@ -344,6 +350,7 @@ impl Editor {
                     KeyAction::OpenAbove => InsertPlacement::Above,
                     _ => InsertPlacement::AtCursor,
                 };
+                self.undo.start_group();
                 let cursor = *self.active_cursor();
                 let (cursor, edit) = prepare_insert(self.active_buffer_mut(), cursor, placement);
                 if let Some(position) = edit {
@@ -484,6 +491,7 @@ impl Editor {
                 }
             }
             KeyAction::ExitInsert => {
+                self.undo.end_group();
                 self.mode = EditorMode::Normal;
                 let position = Cursor::from_offset(
                     self.active_buffer().rope(),

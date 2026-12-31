@@ -7,3 +7,6 @@ logs/
 *.pem
 *.key
 .DS_Store
+
+/.cargo-local/
+/.test-work/
