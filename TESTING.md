@@ -66,3 +66,7 @@ Windows and Linux milestone 3 remain unverified pending CI.
 ## Milestone 4 local verification
 
 On macOS arm64, offline locked tests passed 159 with 0 failed and 1 ignored. Formatting, all-targets Clippy with warnings denied, and the offline locked release build passed. Tests cover saved-state undo/redo, search after edits and undo, Unicode search positions, register selection and rotation, shared split edits and mixed layout resizing and closing. These checks do not verify Windows or Linux execution. Independent verification remains pending.
+
+## Milestone 5 groundwork
+
+On macOS arm64, offline locked tests passed 164 with 0 failed and 1 ignored. Formatting, all-targets Clippy with warnings denied and the release build passed. A project-local PTY smoke test opened a Rust file with color enabled, observed color escape sequences and quit successfully. The active Rust coloring uses the local tokenizer. Unit tests cover UTF-8 edit coordinates, capture mapping, overlap resolution and cache invalidation. The Tree-sitter parser and query adapter still need testing with a linked grammar. Windows and Linux remain unverified.

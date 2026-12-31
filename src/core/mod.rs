@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod cursor;
 pub mod edit;
 pub mod find;
+pub mod highlight;
 pub mod insert;
 pub mod motion;
 pub mod operator;

@@ -1,6 +1,7 @@
 //! Terminal rendering using crossterm.
 
 use crate::core::{
+    highlight::{Kind, Syntax},
     window::{Window, WindowManager},
     Buffer, Cursor,
 };
@@ -44,6 +45,7 @@ pub struct Renderer {
     tab_width: usize,
     show_line_numbers: bool,
     terminal_active: bool,
+    syntax: Syntax,
 }
 
 #[allow(dead_code)]
@@ -58,6 +60,7 @@ impl Renderer {
             tab_width: 4,
             show_line_numbers: true,
             terminal_active: true,
+            syntax: Syntax::default(),
         })
     }
 
@@ -68,6 +71,7 @@ impl Renderer {
             tab_width: 4,
             show_line_numbers: true,
             terminal_active: false,
+            syntax: Syntax::default(),
         }
     }
 
@@ -404,6 +408,9 @@ impl Renderer {
         width: usize,
         height: usize,
     ) -> io::Result<()> {
+        if let Some(window) = windows.active_window() {
+            self.syntax.update(&window.buffer);
+        }
         let content_height = height.saturating_sub(2); // status line + command line
 
         // Clear screen
@@ -510,7 +517,8 @@ impl Renderer {
             }
             let line = buffer.line(buffer_row).unwrap_or_default();
             let mut used = 0;
-            let mut runs: Vec<(bool, String)> = Vec::new();
+            let mut runs: Vec<(bool, Option<Kind>, String)> = Vec::new();
+            let mut byte = buffer.rope().line_to_byte(buffer_row);
             for (col, ch) in line.chars().enumerate() {
                 let width = if ch == '\t' {
                     self.tab_width.max(1) - used % self.tab_width.max(1)
@@ -528,29 +536,45 @@ impl Renderer {
                         a <= point && point <= b
                     }
                 });
+                let kind = if highlighted {
+                    None
+                } else {
+                    self.syntax.kind_at(byte)
+                };
+                byte += ch.len_utf8();
                 let piece = if ch == '\t' {
                     " ".repeat(width)
                 } else {
                     ch.to_string()
                 };
-                if let Some((state, text)) = runs.last_mut() {
-                    if *state == highlighted {
+                if let Some((state, style, text)) = runs.last_mut() {
+                    if *state == highlighted && *style == kind {
                         text.push_str(&piece);
                     } else {
-                        runs.push((highlighted, piece));
+                        runs.push((highlighted, kind, piece));
                     }
                 } else {
-                    runs.push((highlighted, piece));
+                    runs.push((highlighted, kind, piece));
                 }
                 used += width;
             }
-            for (highlighted, text) in runs {
+            for (highlighted, kind, text) in runs {
                 if highlighted {
                     queue!(
                         self.stdout,
                         crossterm::style::SetBackgroundColor(crossterm::style::Color::White),
                         SetForegroundColor(crossterm::style::Color::Black)
                     )?;
+                } else if let Some(kind) = kind {
+                    let color = match kind {
+                        Kind::Comment => crossterm::style::Color::DarkGrey,
+                        Kind::String => crossterm::style::Color::Green,
+                        Kind::Keyword => crossterm::style::Color::Magenta,
+                        Kind::Type => crossterm::style::Color::Cyan,
+                        Kind::Function => crossterm::style::Color::Blue,
+                        Kind::Number => crossterm::style::Color::Yellow,
+                    };
+                    queue!(self.stdout, SetForegroundColor(color))?;
                 }
                 queue!(self.stdout, Print(text), ResetColor)?;
             }

@@ -9,8 +9,8 @@
 - [x] 1. Open, move, insert, save.
 - [x] 2. Modes and keymaps checkpoint. Named bindings for normal, insert, visual, command and window actions; project-local overrides, sequence validation, listing and reload. Independently verified and pushed as 2bb32fa.
 - [x] 3. Operators, motions, text objects, counts. Independently verified and pushed as 23a65c0. Counted line operators, composed counts, character edits, word/line/find motions and text objects have regression coverage.
-- [ ] 4. Undo/redo, search, registers, splits. Implementation and local checks complete; independent verification pending.
-- [ ] 5. Tree-sitter highlighting.
+- [x] 4. Undo/redo, search, registers, splits. Local checks passed and checkpoint pushed as 4756dc4.
+- [ ] 5. Tree-sitter highlighting. Query engine and rendering groundwork are in place. Rust currently uses a local tokenizer. A linked grammar and integration tests remain pending.
 - [ ] 6. LSP startup, document synchronization, diagnostics.
 - [ ] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion.
 - [ ] 8. Definition, hover, rename and fuzzy file finder.
@@ -19,7 +19,7 @@
 
 ## Next checkpoint
 
-Independently verify milestone 4, including saved-state undo/redo, search after edits, named and numbered registers, and mixed splits. Milestone 5 remains tree-sitter highlighting.
+Finish milestone 5 by registering a Tree-sitter grammar and verifying real query captures and incremental parsing. A dependency fetch was rejected by automatic approval review because of the earlier no-install instruction. Explicit approval is needed before fetching a grammar.
 
 ## Release plan
 
@@ -74,3 +74,9 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Register selection supports named and appended registers, numbered registers, small deletes and the black hole register.
 - Mixed horizontal and vertical splits retain their layout on resize and close. Views share edits while retaining separate cursors.
 - Local macOS arm64 offline checks passed 159 tests with 1 ignored, formatting, all-targets Clippy and the release build. Independent testing and Windows/Linux CI remain pending.
+
+## Milestone 5 groundwork
+- Added a Tree-sitter query adapter with UTF-8 edit coordinates, capture mapping and overlap resolution.
+- Added cached syntax rendering and an offline Rust tokenizer. Other file types remain plain text without a registered grammar.
+- No grammar is linked or registered. The Tree-sitter parsing path has not been exercised against a real grammar.
+- Offline macOS arm64 checks passed 164 tests with 1 ignored, formatting, all-targets Clippy and release build. A PTY smoke test confirmed color escape sequences and clean quit for a Rust file with color enabled. Windows and Linux remain unverified.
