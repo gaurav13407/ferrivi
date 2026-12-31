@@ -1,6 +1,6 @@
 //! Terminal rendering using crossterm.
 
-use crate::core::{Buffer, Cursor};
+use crate::core::{Buffer, Cursor, window::{Window, WindowManager, Layout}};
 use crossterm::{
     cursor, execute, queue,
     style::{Print, ResetColor, SetForegroundColor},
@@ -85,7 +85,7 @@ impl Renderer {
         self.render_lines(buffer, cursor, content_height as usize, visual_anchor, mode)?;
 
         // Render status line
-        self.render_status_line(buffer, cursor, mode, width)?;
+        self.render_status_line(buffer, cursor, mode, width, height)?;
 
         // Render command line if present
         if let Some(cmd) = command {
@@ -244,6 +244,7 @@ impl Renderer {
         cursor: &Cursor,
         mode: Mode,
         width: u16,
+        _height: u16,
     ) -> io::Result<()> {
         let status_row = terminal::size()?.1.saturating_sub(2);
 
@@ -340,6 +341,254 @@ impl Renderer {
             ResetColor,
         )?;
         terminal::disable_raw_mode()?;
+        Ok(())
+    }
+
+    /// Render multiple windows.
+    pub fn render_windows(
+        &mut self,
+        windows: &WindowManager,
+        mode: Mode,
+        command: Option<&str>,
+        visual_anchor: Option<&Cursor>,
+        width: usize,
+        height: usize,
+    ) -> io::Result<()> {
+        let content_height = height.saturating_sub(2); // status line + command line
+        let layout = windows.layout;
+
+        // Clear screen
+        queue!(self.stdout, Clear(ClearType::All))?;
+
+        // Render each window
+        for window in windows.windows() {
+            self.render_window(window, mode, visual_anchor, content_height, width, layout)?;
+        }
+
+        // Render status line (for active window)
+        if let Some(active_window) = windows.active_window() {
+            self.render_status_line(
+                active_window.buffer.as_ref(),
+                &active_window.cursor,
+                mode,
+                width as u16,
+                height as u16,
+            )?;
+        }
+
+        // Render command line if present
+        if let Some(cmd) = command {
+            self.render_command_line(cmd, width as u16, height as u16)?;
+        }
+
+        // Position cursor in active window
+        if let Some(active_window) = windows.active_window() {
+            self.position_cursor_in_window(active_window, content_height)?;
+        }
+
+        self.stdout.flush()?;
+        Ok(())
+    }
+
+    /// Render a single window.
+    fn render_window(
+        &mut self,
+        window: &Window,
+        mode: Mode,
+        visual_anchor: Option<&Cursor>,
+        max_lines: usize,
+        term_width: usize,
+        layout: Layout,
+    ) -> io::Result<()> {
+        let buffer = window.buffer.as_ref();
+        let cursor = &window.cursor;
+        let win_height = window.height.min(max_lines);
+        let win_width = window.width;
+        let (win_row, win_col) = window.position;
+
+        let line_count = buffer.len_lines().min(win_height);
+        let line_num_width = if self.show_line_numbers {
+            (line_count.max(1)).to_string().len() + 1
+        } else {
+            0
+        };
+
+        // Determine visual selection range if in visual mode
+        let visual_range = if matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
+            visual_anchor.map(|anchor| {
+                let start = anchor.position;
+                let end = cursor.position;
+                // Ensure start <= end
+                if start > end {
+                    (end, start)
+                } else {
+                    (start, end)
+                }
+            })
+        } else {
+            None
+        };
+
+        for row in 0..line_count {
+            let line = buffer.line(row).unwrap_or_default();
+            let screen_row = win_row + row;
+
+            if screen_row >= max_lines {
+                break;
+            }
+
+            // Line number
+            if self.show_line_numbers {
+                let is_current = row == cursor.position.row && window.active;
+                let color = if is_current {
+                    crossterm::style::Color::Cyan
+                } else {
+                    crossterm::style::Color::DarkGrey
+                };
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(win_col as u16, screen_row as u16),
+                    SetForegroundColor(color),
+                    Print(format!("{:>width$} ", row + 1, width = line_num_width - 1)),
+                    ResetColor,
+                )?;
+            }
+
+            // Line content with visual selection highlighting
+            let is_visual = matches!(mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock);
+            let in_selection = visual_range
+                .map(|(start, end)| row >= start.row && row <= end.row)
+                .unwrap_or(false);
+
+            if is_visual && in_selection && window.active {
+                // Render with visual selection highlighting
+                let line_chars: Vec<char> = line.chars().collect();
+                let start_col = if row == visual_range.unwrap().0.row {
+                    visual_range.unwrap().0.col
+                } else {
+                    0
+                };
+                let end_col = if row == visual_range.unwrap().1.row {
+                    visual_range.unwrap().1.col.min(line_chars.len())
+                } else {
+                    line_chars.len()
+                };
+
+                let content_col = win_col + line_num_width;
+
+                // Render before selection
+                if start_col > 0 {
+                    let before: String = line_chars[..start_col].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo(content_col as u16, screen_row as u16),
+                        Print(&before),
+                    )?;
+                }
+
+                // Render selection with reverse video
+                if end_col > start_col {
+                    let selected: String = line_chars[start_col..end_col].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo((content_col + start_col) as u16, screen_row as u16),
+                        crossterm::style::SetBackgroundColor(crossterm::style::Color::White),
+                        crossterm::style::SetForegroundColor(crossterm::style::Color::Black),
+                        Print(&selected),
+                        ResetColor,
+                    )?;
+                }
+
+                // Render after selection
+                if end_col < line_chars.len() {
+                    let after: String = line_chars[end_col..].iter().collect();
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo((content_col + end_col) as u16, screen_row as u16),
+                        Print(&after),
+                    )?;
+                }
+            } else {
+                // Normal rendering
+                let content_col = win_col + line_num_width;
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(content_col as u16, screen_row as u16),
+                    Print(&line),
+                )?;
+            }
+        }
+
+        // Fill remaining lines in window with ~
+        for row in line_count..win_height {
+            let screen_row = win_row + row;
+            if screen_row >= max_lines {
+                break;
+            }
+            if self.show_line_numbers {
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(win_col as u16, screen_row as u16),
+                    SetForegroundColor(crossterm::style::Color::DarkGrey),
+                    Print(format!("{:>width$} ", "~", width = line_num_width - 1)),
+                    ResetColor,
+                )?;
+            } else {
+                queue!(
+                    self.stdout,
+                    cursor::MoveTo(win_col as u16, screen_row as u16),
+                    SetForegroundColor(crossterm::style::Color::DarkGrey),
+                    Print("~"),
+                    ResetColor,
+                )?;
+            }
+        }
+
+        // Draw window separator if not the last window
+        if window.active && layout == Layout::VerticalSplit {
+            // Draw a vertical separator for vertical splits
+            let sep_col = win_col + win_width;
+            if sep_col < term_width {
+                for row in win_row..(win_row + win_height).min(max_lines) {
+                    queue!(
+                        self.stdout,
+                        cursor::MoveTo(sep_col as u16, row as u16),
+                        SetForegroundColor(crossterm::style::Color::DarkGrey),
+                        Print("│"),
+                        ResetColor,
+                    )?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Position the terminal cursor at the editor cursor location in the active window.
+    fn position_cursor_in_window(&mut self, window: &Window, max_lines: usize) -> io::Result<()> {
+        let cursor = &window.cursor;
+        let win_height = window.height.min(max_lines);
+        let (win_row, win_col) = window.position;
+
+        if cursor.position.row < win_row + win_height && cursor.position.row >= win_row {
+            let line_num_width = if self.show_line_numbers {
+                (win_height.max(1)).to_string().len() + 1
+            } else {
+                0
+            };
+
+            // Calculate visual column accounting for tabs
+            let visual_col = win_col + line_num_width + cursor.position.col;
+
+            queue!(
+                self.stdout,
+                cursor::MoveTo(visual_col as u16, cursor.position.row as u16),
+                cursor::Show,
+            )?;
+        } else {
+            queue!(self.stdout, cursor::Hide)?;
+        }
+
         Ok(())
     }
 }

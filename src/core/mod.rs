@@ -7,6 +7,7 @@ pub mod operator;
 pub mod position;
 pub mod register;
 pub mod undo;
+pub mod window;
 
 #[allow(unused_imports)]
 pub use buffer::{Buffer, BufferError, Result};
@@ -28,3 +29,5 @@ pub use position::Position;
 pub use register::{Register, RegisterManager, RegisterType};
 #[allow(unused_imports)]
 pub use undo::{UndoAction, UndoManager};
+#[allow(unused_imports)]
+pub use window::{FocusDirection, Layout, Window, WindowManager};
