@@ -101,7 +101,7 @@ fn offset_at(buffer: &Buffer, p: lsp_types::Position) -> Option<usize> {
     (units == p.character as usize).then(|| rope.line_to_char(row) + chars)
 }
 
-fn range_at(buffer: &Buffer, range: LspRange) -> Option<Range<usize>> {
+pub fn range_at(buffer: &Buffer, range: LspRange) -> Option<Range<usize>> {
     let start = offset_at(buffer, range.start)?;
     let end = offset_at(buffer, range.end)?;
     (start <= end).then_some(start..end)

@@ -39,6 +39,14 @@ Use `:diagnostics` to list the current document's diagnostics, `:diagnosticnext`
 
 In Insert mode, completion appears after typing a word prefix of at least two characters or after `.` or `:`. Use Ctrl-Space to request it explicitly. Use Up/Down to select, Tab or Enter to accept, and Escape to leave Insert mode. Candidates come from nearby buffer words and, when supported, the active language server. Plain-text LSP edits and additional edits are supported. Snippet completions are skipped.
 
+## Navigation and rename
+
+With a language server started, place the cursor on a symbol and use `:definition` or `:hover`. Use `:back` to return to a previous location. Opening another file requires saving the current buffer first and stops the current server. Restart it for the new file when needed.
+
+Use `:rename new_name` to preview a workspace rename. Close the preview with q, then use `:applyrename` to apply or `:cancelrename` to discard. Applying writes other workspace files immediately. Save the current buffer separately. File operations and edits outside the working directory are unsupported.
+
+Use `:files` to open the fuzzy finder. Type to filter, use Up/Down to select, Enter to open and Escape to close. The finder skips .git, target and node_modules directories and does not follow symlinks.
+
 ## Checks
 
 Run `cargo fmt --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked`. CI is configured for macOS, Windows and Linux. See [TESTING.md](TESTING.md) for the scope of local verification and [PROGRESS.md](PROGRESS.md) for remaining work.

@@ -9,10 +9,16 @@ use std::sync::mpsc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc as async_mpsc;
 
-fn file_uri(path: &Path) -> Result<Uri> {
+pub fn file_uri(path: &Path) -> Result<Uri> {
     let path = path.to_str().context("File path is not valid Unicode")?;
     #[cfg(windows)]
     let path = path.replace('\\', "/");
+    #[cfg(windows)]
+    let path = if let Some(rest) = path.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    };
     #[cfg(not(windows))]
     let path = path.to_owned();
     let mut encoded = String::new();
@@ -42,7 +48,20 @@ enum Command {
         id: u64,
         position: lsp_types::Position,
     },
+    Query {
+        id: u64,
+        kind: QueryKind,
+        position: lsp_types::Position,
+        new_name: Option<String>,
+    },
     Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryKind {
+    Definition,
+    Hover,
+    Rename,
 }
 
 #[derive(Debug)]
@@ -55,6 +74,11 @@ pub enum Event {
     Completion {
         id: u64,
         items: Vec<lsp_types::CompletionItem>,
+    },
+    Query {
+        id: u64,
+        kind: QueryKind,
+        result: Result<Value, String>,
     },
     Error(String),
     Stopped,
@@ -167,6 +191,23 @@ impl Client {
         let id = self.next_request;
         self.next_request = self.next_request.saturating_add(1);
         let _ = self.commands.send(Command::Complete { id, position });
+        id
+    }
+
+    pub fn query(
+        &mut self,
+        kind: QueryKind,
+        position: lsp_types::Position,
+        new_name: Option<String>,
+    ) -> u64 {
+        let id = self.next_request;
+        self.next_request = self.next_request.saturating_add(1);
+        let _ = self.commands.send(Command::Query {
+            id,
+            kind,
+            position,
+            new_name,
+        });
         id
     }
 
@@ -286,6 +327,7 @@ where
         let mut save_text = false;
         let mut completion_supported = false;
         let mut pending_completion = None;
+        let mut pending_queries = std::collections::HashMap::new();
         loop {
             tokio::select! {
                 command = commands.recv(), if !shutting_down => match command {
@@ -321,6 +363,21 @@ where
                         } else {
                             let _ = events.send(Event::Completion { id, items: Vec::new() });
                         }
+                    }
+                    Some(Command::Query { id, kind, position, new_name }) => {
+                        if !ready {
+                            let _ = events.send(Event::Query { id, kind, result: Err("Language server is not ready".into()) });
+                            continue;
+                        }
+                        let method = match kind {
+                            QueryKind::Definition => "textDocument/definition",
+                            QueryKind::Hover => "textDocument/hover",
+                            QueryKind::Rename => "textDocument/rename",
+                        };
+                        let mut params = json!({"textDocument":{"uri":uri},"position":position});
+                        if let Some(name) = new_name { params["newName"] = json!(name); }
+                        write_message(&mut output, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
+                        pending_queries.insert(id, kind);
                     }
                     Some(Command::Stop) | None => {
                         if !ready { break; }
@@ -366,6 +423,13 @@ where
                     } else if shutting_down && message.get("id") == Some(&json!(2)) && message.get("method").is_none() {
                         write_message(&mut output, json!({"jsonrpc":"2.0","method":"exit"})).await?;
                         break;
+                    } else if message.get("method").is_none() && message.get("id").and_then(Value::as_u64).is_some_and(|id| pending_queries.contains_key(&id)) {
+                        let id = message["id"].as_u64().unwrap();
+                        let kind = pending_queries.remove(&id).unwrap();
+                        let result = if let Some(error) = message.get("error") {
+                            Err(error.to_string())
+                        } else { Ok(message["result"].clone()) };
+                        let _ = events.send(Event::Query { id, kind, result });
                     } else if message.get("method").is_none() && message.get("id").and_then(Value::as_u64).is_some_and(|id| id >= 100) {
                         let id = message["id"].as_u64().unwrap_or(0);
                         if pending_completion == Some(id) { pending_completion = None; }
@@ -535,6 +599,17 @@ mod tests {
                 write_message(&mut server_output, json!({"jsonrpc":"2.0","id":100,"result":{"isIncomplete":false,"items":[{"label":"newer"}]}})).await.unwrap();
                 loop {
                     if received.try_iter().any(|event| matches!(event, Event::Completion { id: 100, items } if items.len() == 1 && items[0].label == "newer")) { break; }
+                    tokio::task::yield_now().await;
+                }
+                commands.send(Command::Query {
+                    id: 101, kind: QueryKind::Hover,
+                    position: lsp_types::Position::new(0, 0), new_name: None,
+                }).unwrap();
+                let query = read_message(&mut server_input).await.unwrap().unwrap();
+                assert_eq!(query["method"], "textDocument/hover");
+                write_message(&mut server_output, json!({"jsonrpc":"2.0","id":101,"result":{"contents":"documentation"}})).await.unwrap();
+                loop {
+                    if received.try_iter().any(|event| matches!(event, Event::Query { id: 101, kind: QueryKind::Hover, result: Ok(value) } if value["contents"] == "documentation")) { break; }
                     tokio::task::yield_now().await;
                 }
                 write_message(&mut server_output, json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{

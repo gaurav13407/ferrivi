@@ -13,13 +13,13 @@
 - [ ] 5. Tree-sitter highlighting. Query engine and rendering groundwork are in place. Rust currently uses a local tokenizer. A linked grammar and integration tests remain pending.
 - [x] 6. LSP startup, document synchronization, diagnostics. Local protocol and process smoke checks passed. Real language-server and Windows/Linux verification remain pending.
 - [x] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion. Local tests passed. Production language-server and Windows/Linux verification remain pending.
-- [ ] 8. Definition, hover, rename and fuzzy file finder.
+- [x] 8. Definition, hover, rename and fuzzy file finder. Local protocol fixtures and terminal checks passed. Production language-server and Windows/Linux verification remain pending.
 - [ ] 9. Additional Neovim basics.
 - [ ] 10. Lua API and VS Code-like plugin manager.
 
 ## Next checkpoint
 
-Milestone 8 covers definition, hover, rename and a fuzzy file finder. Milestone 5 still needs a linked Tree-sitter grammar and real query integration tests. Fetching the grammar requires approval.
+Milestone 9 covers additional Neovim basics. Milestone 5 still needs a linked Tree-sitter grammar and real query integration tests. Fetching the grammar requires approval.
 
 ## Release plan
 
@@ -92,3 +92,9 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Ranked nearby buffer words and LSP candidates. Plain-text primary and additional edits are grouped with Insert-mode undo.
 - Converted UTF-16 positions to editor offsets, rejected overlapping or invalid edits and discarded stale responses.
 - Local offline checks passed on macOS arm64. A PTY smoke test accepted a local completion and saved the expected bytes. Production server and Windows/Linux execution remain unverified.
+
+## Milestone 8 implementation
+- Added definition navigation, hover display and a return-location history.
+- Added rename previews and explicit application with UTF-16 range validation, workspace bounds and changed-file checks. Other files are written on apply; current-buffer edits remain undoable and require saving.
+- Added a background file finder with fuzzy ranking and keyboard selection.
+- Local offline checks and fixture-server terminal tests passed on macOS arm64. Production server and Windows/Linux execution remain unverified.

@@ -3,6 +3,7 @@
 mod completion;
 mod core;
 mod lsp;
+mod navigation;
 mod tui;
 
 use crate::core::{
@@ -84,6 +85,10 @@ struct Editor {
     diagnostics: Vec<lsp_types::Diagnostic>,
     completion: completion::Popup,
     lsp_ready: bool,
+    pending_navigation: Option<(u64, lsp::QueryKind, u64, usize)>,
+    rename_plan: Option<Vec<navigation::FileEdit>>,
+    finder: Option<navigation::Finder>,
+    jumps: Vec<(std::path::PathBuf, Position)>,
 }
 
 /// Text object kind for two-key sequences (iw, aw, i", a").
@@ -183,6 +188,10 @@ impl Editor {
             diagnostics: Vec::new(),
             completion: completion::Popup::default(),
             lsp_ready: false,
+            pending_navigation: None,
+            rename_plan: None,
+            finder: None,
+            jumps: Vec::new(),
         })
     }
 
@@ -191,6 +200,10 @@ impl Editor {
         while !self.quit {
             self.poll_lsp();
             self.poll_completion();
+            if self.finder.is_some() {
+                self.handle_finder()?;
+                continue;
+            }
             if let Some((lines, offset)) = &mut self.keymap_help {
                 let (_, height) = crossterm::terminal::size()?;
                 self.renderer
@@ -1107,7 +1120,41 @@ impl Editor {
             self.start_lsp(arguments);
             return;
         }
+        if let Some(name) = cmd.trim().strip_prefix("rename ") {
+            if name.trim().is_empty() {
+                self.message = Some("Usage: :rename new_name".into());
+            } else {
+                self.query_navigation(lsp::QueryKind::Rename, Some(name.trim().to_owned()));
+            }
+            return;
+        }
         match cmd.trim() {
+            "definition" => self.query_navigation(lsp::QueryKind::Definition, None),
+            "hover" => self.query_navigation(lsp::QueryKind::Hover, None),
+            "rename" => self.message = Some("Usage: :rename new_name".into()),
+            "files" => match std::env::current_dir() {
+                Ok(root) => self.finder = Some(navigation::Finder::start(root)),
+                Err(error) => self.message = Some(format!("File finder: {error}")),
+            },
+            "back" => {
+                if let Some((path, position)) = self.jumps.last().cloned() {
+                    match self.open_location(
+                        &path,
+                        lsp_types::Position::new(position.row as u32, position.col as u32),
+                        false,
+                    ) {
+                        Ok(()) => {
+                            self.jumps.pop();
+                        }
+                        Err(error) => self.message = Some(format!("Back: {error:#}")),
+                    }
+                }
+            }
+            "applyrename" => self.apply_rename(),
+            "cancelrename" => {
+                self.rename_plan = None;
+                self.message = Some("Rename cancelled".into());
+            }
             "lspstart" => self.message = Some("Usage: :lspstart executable [arguments]".into()),
             "lspstop" => {
                 self.lsp = None;
@@ -1181,6 +1228,247 @@ impl Editor {
             }
             _ => eprintln!("Unknown command: {cmd}"),
         }
+    }
+
+    fn query_navigation(&mut self, kind: lsp::QueryKind, name: Option<String>) {
+        if !self.lsp_ready {
+            self.message = Some("Start a language server first".into());
+            return;
+        }
+        let cursor = *self.active_cursor();
+        let line = self.active_buffer().rope().line(cursor.position.row);
+        let character: usize = line
+            .chars()
+            .take(cursor.position.col)
+            .map(char::len_utf16)
+            .sum();
+        let position = lsp_types::Position::new(cursor.position.row as u32, character as u32);
+        let revision = self.active_buffer().revision();
+        if let Some(client) = &mut self.lsp {
+            let id = client.query(kind, position, name);
+            self.pending_navigation = Some((id, kind, revision, cursor.offset));
+            self.message = Some("Requesting language server result".into());
+        }
+    }
+
+    fn navigation_result(
+        &mut self,
+        kind: lsp::QueryKind,
+        result: serde_json::Value,
+        version: i32,
+    ) -> anyhow::Result<()> {
+        match kind {
+            lsp::QueryKind::Definition => {
+                if let Some((path, position)) = navigation::definition(result)? {
+                    self.open_location(&path, position, true)?;
+                } else {
+                    self.message = Some("No definition found".into());
+                }
+            }
+            lsp::QueryKind::Hover => {
+                let lines = navigation::hover_text(&result);
+                self.keymap_help = Some((
+                    if lines.is_empty() {
+                        vec!["No hover information".into()]
+                    } else {
+                        lines
+                    },
+                    0,
+                ));
+            }
+            lsp::QueryKind::Rename => {
+                let root = std::env::current_dir()?;
+                let plan =
+                    navigation::rename_plan(result, self.active_buffer(), &root, Some(version))?;
+                if plan.is_empty() {
+                    self.message = Some("No rename edits returned".into());
+                } else {
+                    let mut lines = vec![
+                        "Review rename. :applyrename writes other files; save this buffer separately.".into(),
+                        "Close with q, then :applyrename or :cancelrename".into(),
+                    ];
+                    for file in &plan {
+                        lines.push(format!(
+                            "{}  ({} edits)",
+                            file.path.display(),
+                            file.edits.len()
+                        ));
+                        for edit in &file.edits {
+                            let old: String = file
+                                .original
+                                .chars()
+                                .skip(edit.range.start)
+                                .take(edit.range.len())
+                                .collect();
+                            lines.push(format!(
+                                "  {} → {}",
+                                old.escape_default(),
+                                edit.text.escape_default()
+                            ));
+                        }
+                    }
+                    self.rename_plan = Some(plan);
+                    self.keymap_help = Some((lines, 0));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_location(
+        &mut self,
+        path: &std::path::Path,
+        position: lsp_types::Position,
+        remember: bool,
+    ) -> anyhow::Result<()> {
+        let previous = self.windows.active_window().unwrap().buffer.clone();
+        let same = self
+            .active_buffer()
+            .file_path()
+            .is_some_and(|p| navigation::same_path(p, path));
+        if !same && self.active_buffer().is_modified() {
+            self.message = Some("Save the current buffer before opening another file".into());
+            anyhow::bail!("Current buffer is modified");
+        }
+        if !same && !path.is_file() {
+            anyhow::bail!("File not found: {}", path.display());
+        }
+        let next = if same {
+            None
+        } else {
+            Some(Buffer::open(path)?)
+        };
+        if remember {
+            if let Some(path) = self.active_buffer().file_path() {
+                let cursor = self.active_cursor().position;
+                let line = self.active_buffer().rope().line(cursor.row);
+                let col = line.chars().take(cursor.col).map(char::len_utf16).sum();
+                self.jumps
+                    .push((path.to_owned(), Position::new(cursor.row, col)));
+            }
+        }
+        if let Some(buffer) = next {
+            self.windows.active_window_mut().unwrap().buffer = Rc::new(buffer);
+            self.undo.clear();
+            self.clear_search();
+            self.lsp = None;
+            self.lsp_ready = false;
+            self.diagnostics.clear();
+            self.completion.clear();
+            self.rename_plan = None;
+        }
+        let target = lsp::position_to_editor(self.active_buffer().rope(), position);
+        self.set_cursor(target);
+        self.sync_views(previous);
+        Ok(())
+    }
+
+    fn handle_finder(&mut self) -> Result<()> {
+        let Some(mut finder) = self.finder.take() else {
+            return Ok(());
+        };
+        finder.poll();
+        let (_, height) = crossterm::terminal::size()?;
+        let lines = finder
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                format!(
+                    "{} {}",
+                    if index == finder.selected { ">" } else { " " },
+                    path.display()
+                )
+            })
+            .collect::<Vec<_>>();
+        let offset = finder
+            .selected
+            .saturating_sub((height as usize).saturating_sub(3));
+        self.renderer.render_list(
+            &format!("Files > {}  Enter open  Esc close", finder.query),
+            &lines,
+            offset,
+            height as usize,
+        )?;
+        if event::poll(std::time::Duration::from_millis(50))? {
+            if let Event::Key(key) = event::read()? {
+                match key.code {
+                    KeyCode::Esc => return Ok(()),
+                    KeyCode::Enter => {
+                        if let Some(path) = finder.matches.get(finder.selected) {
+                            if let Err(error) =
+                                self.open_location(path, lsp_types::Position::new(0, 0), true)
+                            {
+                                self.message = Some(format!("Open: {error:#}"));
+                            }
+                        }
+                        return Ok(());
+                    }
+                    KeyCode::Down => {
+                        finder.selected =
+                            (finder.selected + 1).min(finder.matches.len().saturating_sub(1))
+                    }
+                    KeyCode::Up => finder.selected = finder.selected.saturating_sub(1),
+                    KeyCode::Backspace => {
+                        finder.query.pop();
+                        finder.filter();
+                    }
+                    KeyCode::Char(c)
+                        if !key
+                            .modifiers
+                            .contains(crossterm::event::KeyModifiers::CONTROL) =>
+                    {
+                        finder.query.push(c);
+                        finder.filter();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.finder = Some(finder);
+        Ok(())
+    }
+
+    fn apply_rename(&mut self) {
+        let Some(plan) = self.rename_plan.take() else {
+            self.message = Some("No rename to apply".into());
+            return;
+        };
+        let result = (|| -> anyhow::Result<()> {
+            for file in plan.iter().filter(|f| f.current) {
+                anyhow::ensure!(
+                    self.active_buffer().text() == file.original,
+                    "Current buffer changed since rename preview"
+                );
+            }
+            navigation::write_other_files(&plan)?;
+            self.undo.start_group();
+            for file in plan.iter().filter(|f| f.current) {
+                for edit in &file.edits {
+                    let removed = self
+                        .active_buffer()
+                        .rope()
+                        .slice(edit.range.clone())
+                        .to_string();
+                    self.active_buffer_mut().replace_chars(
+                        edit.range.start,
+                        edit.range.end,
+                        &edit.text,
+                    )?;
+                    self.undo.record(UndoAction::Replace {
+                        offset: edit.range.start,
+                        removed,
+                        inserted: edit.text.clone(),
+                    });
+                }
+            }
+            self.undo.end_group();
+            Ok(())
+        })();
+        self.message = Some(match result {
+            Ok(()) => "Rename applied. Save the current buffer to persist its edits.".into(),
+            Err(error) => format!("Rename failed: {error:#}"),
+        });
     }
 
     fn start_lsp(&mut self, arguments: &str) {
@@ -1258,6 +1546,32 @@ impl Editor {
                         self.completion.selected = 0;
                         self.completion.shown = !self.completion.items.is_empty();
                         self.completion.request = None;
+                    }
+                }
+                lsp::Event::Query { id, kind, result } => {
+                    if self.pending_navigation
+                        == Some((
+                            id,
+                            kind,
+                            self.active_buffer().revision(),
+                            self.active_cursor().offset,
+                        ))
+                    {
+                        self.pending_navigation = None;
+                        match result {
+                            Ok(value) => {
+                                if let Err(error) =
+                                    self.navigation_result(kind, value, client.version())
+                                {
+                                    self.message = Some(format!("Navigation: {error:#}"));
+                                }
+                            }
+                            Err(error) => self.message = Some(format!("LSP: {error}")),
+                        }
+                        if !self.lsp_ready {
+                            stopped = true;
+                            break;
+                        }
                     }
                 }
                 lsp::Event::Error(error) => self.message = Some(format!("LSP: {error}")),
@@ -1461,6 +1775,10 @@ mod tests {
             diagnostics: Vec::new(),
             completion: completion::Popup::default(),
             lsp_ready: false,
+            pending_navigation: None,
+            rename_plan: None,
+            finder: None,
+            jumps: Vec::new(),
         }
     }
 
@@ -1601,6 +1919,51 @@ mod tests {
         editor.active_buffer_mut().insert("x");
         editor.accept_completion();
         assert_eq!(editor.active_buffer().text(), "alpha alx");
+    }
+
+    #[test]
+    fn rename_preview_requires_apply_and_current_edits_undo() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let path = dir.path().canonicalize().unwrap().join("source.rs");
+        std::fs::write(&path, "old old").unwrap();
+        let mut editor = editor("");
+        editor.windows.active_window_mut().unwrap().buffer = Rc::new(Buffer::open(&path).unwrap());
+        let uri = lsp::file_uri(&path).unwrap().to_string();
+        let result = serde_json::json!({"changes": {uri: [
+            {"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"new"},
+            {"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":7}},"newText":"new"}
+        ]}});
+        editor
+            .navigation_result(lsp::QueryKind::Rename, result, 1)
+            .unwrap();
+        assert_eq!(editor.active_buffer().text(), "old old");
+        editor.apply_rename();
+        assert_eq!(editor.active_buffer().text(), "new new");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "old old");
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "old old");
+    }
+
+    #[test]
+    fn navigation_preserves_modified_buffers_and_back_positions() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let first = dir.path().canonicalize().unwrap().join("first.rs");
+        let second = dir.path().canonicalize().unwrap().join("second.rs");
+        std::fs::write(&first, "🙂abc").unwrap();
+        std::fs::write(&second, "next").unwrap();
+        let mut editor = editor("");
+        editor.windows.active_window_mut().unwrap().buffer = Rc::new(Buffer::open(&first).unwrap());
+        editor.set_cursor(Position::new(0, 2));
+        editor
+            .open_location(&second, lsp_types::Position::new(0, 1), true)
+            .unwrap();
+        assert_eq!(editor.jumps[0].1, Position::new(0, 3));
+        assert_eq!(editor.active_cursor().position, Position::new(0, 1));
+        editor.active_buffer_mut().insert("x");
+        assert!(editor
+            .open_location(&first, lsp_types::Position::new(0, 0), false)
+            .is_err());
+        assert_eq!(editor.active_buffer().text(), "nxext");
     }
 
     #[test]

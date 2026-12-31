@@ -374,13 +374,23 @@ impl Renderer {
         offset: usize,
         height: usize,
     ) -> io::Result<()> {
+        self.render_list("j/k scroll  q close", lines, offset, height)
+    }
+
+    pub fn render_list(
+        &mut self,
+        title: &str,
+        lines: &[String],
+        offset: usize,
+        height: usize,
+    ) -> io::Result<()> {
         let (width, _) = terminal::size()?;
         queue!(
             self.stdout,
             Clear(ClearType::All),
             cursor::Hide,
             cursor::MoveTo(0, 0),
-            Print("Keymaps  j/k scroll  q close")
+            Print(title.chars().take(width as usize).collect::<String>())
         )?;
         for (row, line) in lines
             .iter()

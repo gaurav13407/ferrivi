@@ -78,3 +78,7 @@ Offline locked tests use an in-memory protocol peer for initialization, incremen
 ## Milestone 7 verification
 
 On macOS arm64, offline locked tests passed 171 with 1 ignored, along with formatting, all-targets Clippy and the release build. Tests cover ranking, UTF-16 edit conversion, overlap rejection, grouped undo, stale plans and an in-memory LSP completion exchange. A project-local PTY smoke test accepted a buffer completion and saved the expected bytes. Production language-server completion and Windows/Linux execution remain unverified.
+
+## Milestone 8 verification
+
+Offline locked tests cover navigation result formats, UTF-16 rename edits, changed-file rejection, undo, file discovery ranking and an in-memory LSP query. A macOS arm64 PTY test with a project-local fixture server exercised hover, definition, back, rename preview, apply and save. Another exercised fuzzy filtering, opening and returning. Production language servers and Windows/Linux execution remain unverified.
