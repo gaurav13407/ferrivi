@@ -12,6 +12,8 @@ pub enum RegisterType {
     Numbered(usize),
     /// Named registers "a-"z
     Named(char),
+    Append(char),
+    SmallDelete,
     /// Black hole register "_
     BlackHole,
     /// Selection registers "+" and "*"
@@ -72,6 +74,72 @@ pub struct RegisterManager {
 
 #[allow(dead_code)]
 impl RegisterManager {
+    pub fn parse(name: char) -> Option<RegisterType> {
+        match name {
+            '"' => Some(RegisterType::Unnamed),
+            'a'..='z' => Some(RegisterType::Named(name)),
+            'A'..='Z' => Some(RegisterType::Append(name.to_ascii_lowercase())),
+            '0'..='9' => Some(RegisterType::Numbered(name as usize - '0' as usize)),
+            '-' => Some(RegisterType::SmallDelete),
+            '_' => Some(RegisterType::BlackHole),
+            _ => None,
+        }
+    }
+
+    /// Store an operator result using Vim-style unnamed and numbered registers.
+    pub fn write_operation(
+        &mut self,
+        selected: Option<RegisterType>,
+        content: String,
+        linewise: bool,
+        yank: bool,
+    ) {
+        if selected == Some(RegisterType::BlackHole) {
+            return;
+        }
+        let selected = selected.filter(|reg| *reg != RegisterType::Unnamed);
+        if let Some(reg) = selected {
+            let (reg, value, linewise) = match reg {
+                RegisterType::Append(name) => {
+                    let reg = RegisterType::Named(name);
+                    let mut value = self
+                        .get(reg)
+                        .map_or_else(String::new, |r| r.content.clone());
+                    value.push_str(&content);
+                    let linewise = linewise || self.get(reg).is_some_and(Register::is_linewise);
+                    (reg, value, linewise)
+                }
+                _ => (reg, content.clone(), linewise),
+            };
+            self.set(reg, value.clone(), linewise);
+            self.set_unnamed(value, linewise);
+            return;
+        }
+        if yank {
+            self.set(RegisterType::Numbered(0), content.clone(), linewise);
+        } else if linewise || content.contains('\n') {
+            for i in (1..9).rev() {
+                if let Some(previous) = self.get(RegisterType::Numbered(i)).cloned() {
+                    self.registers
+                        .insert(RegisterType::Numbered(i + 1), previous);
+                } else {
+                    self.registers.remove(&RegisterType::Numbered(i + 1));
+                }
+            }
+            self.set(RegisterType::Numbered(1), content.clone(), linewise);
+        } else {
+            self.set(RegisterType::SmallDelete, content.clone(), linewise);
+        }
+        self.set_unnamed(content, linewise);
+    }
+
+    pub fn for_put(&self, selected: Option<RegisterType>) -> Option<&Register> {
+        match selected.unwrap_or(RegisterType::Unnamed) {
+            RegisterType::BlackHole => None,
+            RegisterType::Append(name) => self.get(RegisterType::Named(name)),
+            reg => self.get(reg),
+        }
+    }
     /// Create a new register manager.
     pub fn new() -> Self {
         Self {

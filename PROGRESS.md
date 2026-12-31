@@ -8,8 +8,8 @@
 ## Milestones
 - [x] 1. Open, move, insert, save.
 - [x] 2. Modes and keymaps checkpoint. Named bindings for normal, insert, visual, command and window actions; project-local overrides, sequence validation, listing and reload. Independently verified and pushed as 2bb32fa.
-- [ ] 3. Operators, motions, text objects, counts. Implementation and local checks complete; awaiting independent checkpoint verification. Counted line operators, composed counts, character edits, word/line/find motions and text objects have regression coverage.
-- [ ] 4. Undo/redo, search, registers, splits. Basic implementations exist; search invalidation, register semantics and mixed split layouts need verification.
+- [x] 3. Operators, motions, text objects, counts. Independently verified and pushed as 23a65c0. Counted line operators, composed counts, character edits, word/line/find motions and text objects have regression coverage.
+- [ ] 4. Undo/redo, search, registers, splits. Implementation and local checks complete; independent verification pending.
 - [ ] 5. Tree-sitter highlighting.
 - [ ] 6. LSP startup, document synchronization, diagnostics.
 - [ ] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion.
@@ -19,7 +19,7 @@
 
 ## Next checkpoint
 
-Independently test milestone 3 before committing or pushing. Verify 2dd, 2d3d, 2d2w, dG, 2dk at the first line, counted text objects and find/till motions, undo/redo and count cancellation. After approval and the user's commit/push, begin milestone 4.
+Independently verify milestone 4, including saved-state undo/redo, search after edits, named and numbered registers, and mixed splits. Milestone 5 remains tree-sitter highlighting.
 
 ## Release plan
 
@@ -67,3 +67,10 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Independent macOS arm64 testing passed 147 tests with 1 ignored, release build, formatting and all-targets Clippy. Terminal comparisons passed the commands listed in TESTING.md, with one counted EOF discrepancy.
 - Fixed counted dd, cc and yy at the final logical line to preserve the buffer, register, mode and undo history. Added regression tests for EOF, clipping and undo/redo.
 - The independent macOS arm64 retest passed after the EOF fix. Formatting, all-targets Clippy, offline locked tests (151 passed, 1 ignored) and release build passed. The ignored renderer test passed separately in a terminal. Release TUI comparisons confirmed the EOF fix and counted operations as recorded in TESTING.md. Windows and Linux milestone 3 verification remains pending CI.
+
+## Milestone 4 implementation
+- Undo/redo reconciles modified state with the last saved buffer contents. Visual changes group deletion and insertion.
+- Search refreshes after edits and history traversal. Unicode searches use character positions, including lowercase expansions.
+- Register selection supports named and appended registers, numbered registers, small deletes and the black hole register.
+- Mixed horizontal and vertical splits retain their layout on resize and close. Views share edits while retaining separate cursors.
+- Local macOS arm64 offline checks passed 159 tests with 1 ignored, formatting, all-targets Clippy and the release build. Independent testing and Windows/Linux CI remain pending.

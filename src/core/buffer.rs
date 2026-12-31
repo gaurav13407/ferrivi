@@ -27,6 +27,8 @@ pub struct Buffer {
     cursor: Cursor,
     file_path: Option<std::path::PathBuf>,
     modified: bool,
+    saved: Rope,
+    revision: u64,
 }
 
 #[allow(dead_code)]
@@ -38,6 +40,8 @@ impl Buffer {
             cursor: Cursor::origin(),
             file_path: None,
             modified: false,
+            saved: Rope::new(),
+            revision: 0,
         }
     }
 
@@ -51,10 +55,12 @@ impl Buffer {
         };
         let rope = Rope::from_str(&content);
         Ok(Self {
+            saved: rope.clone(),
             rope,
             cursor: Cursor::origin(),
             file_path: Some(path.to_path_buf()),
             modified: false,
+            revision: 0,
         })
     }
 
@@ -86,6 +92,15 @@ impl Buffer {
     /// Check if the buffer is modified.
     pub fn is_modified(&self) -> bool {
         self.modified
+    }
+
+    /// Reconcile the dirty flag after history traversal.
+    pub fn refresh_modified(&mut self) {
+        self.modified = self.rope != self.saved;
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Get the number of lines in the buffer.
@@ -145,6 +160,7 @@ impl Buffer {
         self.cursor.offset = offset + char_count;
         self.cursor.sync_position(&self.rope);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Insert text at a specific position.
@@ -152,6 +168,7 @@ impl Buffer {
         let offset = Cursor::from_position(&self.rope, position).offset;
         self.rope.insert(offset, text);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Delete a range of text.
@@ -164,6 +181,7 @@ impl Buffer {
         self.rope.remove(start_offset..end_offset);
         self.cursor.sync_position(&self.rope);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -178,6 +196,7 @@ impl Buffer {
         self.rope.insert(start, text);
         self.cursor.sync_position(&self.rope);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -188,6 +207,7 @@ impl Buffer {
         self.rope.remove(start..end);
         self.cursor.sync_position(&self.rope);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Delete the current line.
@@ -203,6 +223,7 @@ impl Buffer {
         self.rope.remove(start..end);
         self.cursor.sync_position(&self.rope);
         self.modified = true;
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -238,6 +259,7 @@ impl Buffer {
         let content = self.rope.to_string();
         std::fs::write(path, content)?;
         self.file_path = Some(path.to_path_buf());
+        self.saved = self.rope.clone();
         self.modified = false;
         Ok(())
     }
@@ -262,103 +284,91 @@ impl Buffer {
         self.visual_col(self.cursor.position, tab_width)
     }
 
-    /// Search for a pattern starting from a position.
-    /// Returns the start and end positions of the match.
+    /// Search forward from a position, including that position.
     pub fn search_forward(
         &self,
         pattern: &str,
         start: Position,
         case_sensitive: bool,
     ) -> Option<(Position, Position)> {
-        if pattern.is_empty() {
-            return None;
-        }
-
-        let start_offset = Cursor::from_position(&self.rope, start).offset;
-        let text = self.rope.slice(start_offset..).to_string();
-        let haystack = if case_sensitive {
-            text
-        } else {
-            text.to_lowercase()
-        };
-        let needle = if case_sensitive {
-            pattern.to_string()
-        } else {
-            pattern.to_lowercase()
-        };
-
-        haystack.find(&needle).map(|idx| {
-            let match_start_offset = start_offset + idx;
-            let match_end_offset = match_start_offset + needle.chars().count();
-            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
-            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
-            (match_start, match_end)
-        })
+        self.find_all(pattern, case_sensitive)
+            .into_iter()
+            .find(|(from, _)| *from >= start)
     }
 
-    /// Search backward for a pattern starting from a position.
-    /// Returns the start and end positions of the match.
+    /// Search backward for a match ending at or before the position.
     pub fn search_backward(
         &self,
         pattern: &str,
         start: Position,
         case_sensitive: bool,
     ) -> Option<(Position, Position)> {
-        if pattern.is_empty() {
-            return None;
-        }
-
-        let start_offset = Cursor::from_position(&self.rope, start).offset;
-        let text = self.rope.slice(..start_offset).to_string();
-        let haystack = if case_sensitive {
-            text
-        } else {
-            text.to_lowercase()
-        };
-        let needle = if case_sensitive {
-            pattern.to_string()
-        } else {
-            pattern.to_lowercase()
-        };
-
-        haystack.rfind(&needle).map(|idx| {
-            let match_start_offset = idx;
-            let match_end_offset = match_start_offset + needle.chars().count();
-            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
-            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
-            (match_start, match_end)
-        })
+        self.find_all(pattern, case_sensitive)
+            .into_iter()
+            .rev()
+            .find(|(_, end)| *end <= start)
     }
 
-    /// Find all occurrences of a pattern in the buffer.
-    /// Returns a list of (start, end) positions.
+    /// Find matches using character offsets, including for Unicode case folding.
     pub fn find_all(&self, pattern: &str, case_sensitive: bool) -> Vec<(Position, Position)> {
         if pattern.is_empty() {
             return Vec::new();
         }
-
-        let text = self.rope.to_string();
-        let haystack = if case_sensitive {
-            text
-        } else {
-            text.to_lowercase()
-        };
-        let needle = if case_sensitive {
-            pattern.to_string()
-        } else {
-            pattern.to_lowercase()
-        };
-
+        let original = self.rope.to_string();
+        if original.is_ascii() && pattern.is_ascii() {
+            let haystack = if case_sensitive {
+                original
+            } else {
+                original.to_ascii_lowercase()
+            };
+            let needle = if case_sensitive {
+                pattern.to_owned()
+            } else {
+                pattern.to_ascii_lowercase()
+            };
+            let mut results = Vec::new();
+            let mut offset = 0;
+            while let Some(found) = haystack[offset..].find(&needle) {
+                let start = offset + found;
+                results.push((
+                    Cursor::from_offset(&self.rope, start).position,
+                    Cursor::from_offset(&self.rope, start + needle.len()).position,
+                ));
+                offset = start + 1;
+            }
+            return results;
+        }
+        let mut needle = String::new();
+        for ch in pattern.chars() {
+            if case_sensitive {
+                needle.push(ch);
+            } else {
+                needle.extend(ch.to_lowercase());
+            }
+        }
+        let mut haystack = String::new();
+        let mut boundaries = vec![Some(0)];
+        for (index, ch) in original.chars().enumerate() {
+            if case_sensitive {
+                haystack.push(ch);
+            } else {
+                haystack.extend(ch.to_lowercase());
+            }
+            boundaries.resize(haystack.len() + 1, None);
+            boundaries[haystack.len()] = Some(index + 1);
+        }
         let mut results = Vec::new();
-        let mut start_idx = 0;
-        while let Some(idx) = haystack[start_idx..].find(&needle) {
-            let absolute_idx = start_idx + idx;
-            let match_start_offset = absolute_idx;
-            let match_end_offset = match_start_offset + needle.chars().count();
-            let match_start = Cursor::from_offset(&self.rope, match_start_offset).position;
-            let match_end = Cursor::from_offset(&self.rope, match_end_offset).position;
-            results.push((match_start, match_end));
-            start_idx = absolute_idx + 1;
+        let mut offset = 0;
+        while let Some(found) = haystack[offset..].find(&needle) {
+            let start = offset + found;
+            let end = start + needle.len();
+            if let (Some(from), Some(to)) = (boundaries[start], boundaries[end]) {
+                results.push((
+                    Cursor::from_offset(&self.rope, from).position,
+                    Cursor::from_offset(&self.rope, to).position,
+                ));
+            }
+            offset = start + haystack[start..].chars().next().unwrap().len_utf8();
         }
         results
     }
@@ -375,6 +385,31 @@ impl Default for Buffer {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn unicode_search_uses_character_positions() {
+        let mut buffer = Buffer::new();
+        buffer.insert("é🙂 É\nİx i");
+        assert_eq!(
+            buffer.find_all("é", false),
+            vec![
+                (Position::new(0, 0), Position::new(0, 1)),
+                (Position::new(0, 3), Position::new(0, 4)),
+            ]
+        );
+        assert_eq!(
+            buffer.find_all("i\u{307}", false),
+            vec![(Position::new(1, 0), Position::new(1, 1))]
+        );
+        assert_eq!(buffer.find_all("i", false).len(), 1);
+        assert_eq!(
+            buffer
+                .search_backward("é", Position::new(0, 4), false)
+                .unwrap()
+                .0,
+            Position::new(0, 3)
+        );
+    }
 
     fn make_temp_file(content: &str) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new_in(".").unwrap();

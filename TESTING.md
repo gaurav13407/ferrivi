@@ -62,3 +62,7 @@ After the EOF fix, local macOS arm64 offline locked tests passed 151 with 0 fail
 The independent macOS arm64 retest passed formatting, all-targets Clippy with warnings denied, offline locked tests (151 passed, 0 failed, 1 ignored) and the release build. The ignored renderer construction test passed separately in a real terminal. Release TUI saved bytes matched Neovim 0.12.6 for G99dd, 2cc with REPLACED, 2yyP, yy then G99yy then P, and 2d2w. G99cc remained in Normal mode and left the buffer unchanged.
 
 Windows and Linux milestone 3 remain unverified pending CI.
+
+## Milestone 4 local verification
+
+On macOS arm64, offline locked tests passed 159 with 0 failed and 1 ignored. Formatting, all-targets Clippy with warnings denied, and the offline locked release build passed. Tests cover saved-state undo/redo, search after edits and undo, Unicode search positions, register selection and rotation, shared split edits and mixed layout resizing and closing. These checks do not verify Windows or Linux execution. Independent verification remains pending.

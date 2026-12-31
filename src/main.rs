@@ -7,7 +7,7 @@ use crate::core::{
     motion::Motion,
     operator::*,
     position::Position,
-    register::RegisterManager,
+    register::{RegisterManager, RegisterType},
     undo::{UndoAction, UndoManager},
     window::{FocusDirection, WindowManager},
     Buffer, Cursor,
@@ -66,6 +66,8 @@ struct Editor {
     visual_anchor: Option<Cursor>, // Anchor position for visual selection
     // Register system
     registers: RegisterManager,
+    selected_register: Option<RegisterType>,
+    awaiting_register: bool,
     // Undo/Redo system
     undo: UndoManager,
     // Search state
@@ -73,6 +75,7 @@ struct Editor {
     search_forward: bool,
     search_matches: Vec<(Position, Position)>,
     search_match_idx: Option<usize>,
+    search_revision: Option<u64>,
     // Window command state (for Ctrl-w)
     window_command_pending: bool,
 }
@@ -161,11 +164,14 @@ impl Editor {
             pending_text_object: None,
             visual_anchor: None,
             registers: RegisterManager::new(),
+            selected_register: None,
+            awaiting_register: false,
             undo: UndoManager::new(1000),
             search_query: None,
             search_forward: true,
             search_matches: Vec::new(),
             search_match_idx: None,
+            search_revision: None,
             window_command_pending: false,
         })
     }
@@ -189,6 +195,8 @@ impl Editor {
                 }
                 continue;
             }
+            let (width, height) = crossterm::terminal::size()?;
+            self.windows.resize(height as usize, width as usize);
             // Render
             let command_display = if self.mode == EditorMode::Command {
                 Some(self.command_buffer.as_str())
@@ -204,9 +212,6 @@ impl Editor {
                 EditorMode::VisualLine => Mode::VisualLine,
                 EditorMode::VisualBlock => Mode::VisualBlock,
             };
-
-            // Get terminal size for rendering
-            let (width, height) = crossterm::terminal::size()?;
 
             self.renderer.render_windows(
                 &self.windows,
@@ -245,6 +250,35 @@ impl Editor {
         Ok(())
     }
 
+    fn register_key(&mut self, key: KeyEvent) -> bool {
+        if self.awaiting_register {
+            self.awaiting_register = false;
+            self.selected_register = match key.code {
+                KeyCode::Char(name) => RegisterManager::parse(name),
+                _ => None,
+            };
+            if self.selected_register.is_none() {
+                self.message = Some("Invalid register".into());
+            }
+            return true;
+        }
+        if key.code == KeyCode::Char('"') {
+            self.awaiting_register = true;
+            self.input_handler.clear_prefix();
+            return true;
+        }
+        false
+    }
+
+    fn write_register(&mut self, text: String, linewise: bool, op: OperatorKind) {
+        self.registers.write_operation(
+            self.selected_register.take(),
+            text,
+            linewise,
+            matches!(op, OperatorKind::Yank),
+        );
+    }
+
     fn process_normal_key(&mut self, key: KeyEvent) {
         if self.window_command_pending {
             self.handle_window_command(key);
@@ -256,8 +290,17 @@ impl Editor {
             self.pending_text_object = None;
             self.pending_find = None;
             self.pending_replace = None;
+            self.selected_register = None;
+            self.awaiting_register = false;
             self.operator_count = None;
             self.input_handler.clear_prefix();
+            return;
+        }
+        if self.pending_operator.is_none()
+            && self.pending_find.is_none()
+            && self.pending_replace.is_none()
+            && self.register_key(key)
+        {
             return;
         }
         if let Some(count) = self.pending_replace.take() {
@@ -354,6 +397,18 @@ impl Editor {
             self.pending_count = None;
             self.operator_count = None;
         }
+        if !matches!(
+            action,
+            KeyAction::Operator(_)
+                | KeyAction::OperatorLine(_)
+                | KeyAction::PasteAfter
+                | KeyAction::PasteBefore
+                | KeyAction::DeleteChars
+                | KeyAction::None
+        ) && self.pending_operator.is_none()
+        {
+            self.selected_register = None;
+        }
         self.execute_action(action);
     }
 
@@ -409,7 +464,7 @@ impl Editor {
             OperatorKind::Yank => Yank.apply(buffer, &cursor, motion.as_ref()),
         };
         self.set_cursor(result.cursor.position);
-        self.registers.set_unnamed(result.text, result.linewise);
+        self.write_register(result.text, result.linewise, op);
         if matches!(op, OperatorKind::Change) {
             self.mode = EditorMode::Insert;
         }
@@ -435,7 +490,7 @@ impl Editor {
             });
         }
         self.set_cursor(result.cursor.position);
-        self.registers.set_unnamed(result.register, true);
+        self.write_register(result.register, true, op);
         if matches!(op, OperatorKind::Change) {
             self.mode = EditorMode::Insert;
         }
@@ -539,7 +594,7 @@ impl Editor {
             }
             KeyAction::ForceQuit => self.quit = true,
             KeyAction::PasteAfter | KeyAction::PasteBefore => {
-                if let Some(reg) = self.registers.unnamed() {
+                if let Some(reg) = self.registers.for_put(self.selected_register.take()) {
                     let text = reg.content().to_owned();
                     let linewise = reg.is_linewise();
                     let cursor = *self.active_cursor();
@@ -567,6 +622,7 @@ impl Editor {
                 } else {
                     self.undo.redo(buffer, &mut cursor);
                 }
+                buffer.refresh_modified();
                 self.set_cursor(cursor.position);
             }
             KeyAction::DeleteChars => {
@@ -574,6 +630,11 @@ impl Editor {
                 let cursor = *self.active_cursor();
                 let edit =
                     crate::core::edit::characters(self.active_buffer_mut(), cursor, count, None);
+                if let Some(edit) = &edit {
+                    self.write_register(edit.removed.clone(), false, OperatorKind::Delete);
+                } else {
+                    self.selected_register = None;
+                }
                 self.record_edit(edit);
             }
             KeyAction::ReplaceChar => {
@@ -788,7 +849,13 @@ impl Editor {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 let previous = self.windows.active_window().unwrap().buffer.clone();
+                if self.register_key(key) {
+                    self.sync_views(previous);
+                    return Ok(());
+                }
                 if key.code == KeyCode::Esc {
+                    self.selected_register = None;
+                    self.awaiting_register = false;
                     self.pending_count = None;
                     self.pending_find = None;
                     self.input_handler.clear_prefix();
@@ -844,33 +911,35 @@ impl Editor {
                     } else {
                         (anchor.position, cursor.position)
                     };
-                    let rope = self.active_buffer().rope();
                     if linewise {
+                        let count = end.row - start.row + 1;
                         start.col = 0;
-                        end = if end.row + 1 < rope.len_lines() {
-                            Position::new(end.row + 1, 0)
-                        } else {
-                            Cursor::from_offset(rope, rope.len_chars()).position
-                        };
-                    } else {
-                        end = Cursor::from_offset(
-                            rope,
-                            (Cursor::from_position(rope, end).offset + 1).min(rope.len_chars()),
-                        )
-                        .position;
+                        let cursor = Cursor::from_position(self.active_buffer().rope(), start);
+                        self.mode = EditorMode::Normal;
+                        self.apply_line_operator(op, cursor, count);
+                        return;
                     }
+                    let rope = self.active_buffer().rope();
+                    end = Cursor::from_offset(
+                        rope,
+                        (Cursor::from_position(rope, end).offset + 1).min(rope.len_chars()),
+                    )
+                    .position;
                     let from = Cursor::from_position(rope, start).offset;
                     let to = Cursor::from_position(rope, end).offset;
                     let text = rope.slice(from..to).to_string();
-                    if !matches!(op, OperatorKind::Yank) {
-                        self.undo.record(UndoAction::Delete {
-                            start,
-                            end,
-                            deleted_text: text.clone(),
+                    if matches!(op, OperatorKind::Change) {
+                        self.undo.start_group();
+                    }
+                    if !matches!(op, OperatorKind::Yank) && from != to {
+                        self.undo.record(UndoAction::Replace {
+                            offset: from,
+                            removed: text.clone(),
+                            inserted: String::new(),
                         });
                         let _ = self.active_buffer_mut().delete(start, end);
                     }
-                    self.registers.set_unnamed(text, linewise);
+                    self.write_register(text, linewise, op);
                     self.set_cursor(start);
                     self.mode = if matches!(op, OperatorKind::Change) {
                         EditorMode::Insert
@@ -937,6 +1006,7 @@ impl Editor {
             return;
         };
         self.search_matches = self.active_buffer().find_all(query, false);
+        self.search_revision = Some(self.active_buffer().revision());
         let position = self.active_cursor().position;
         self.search_match_idx = if self.search_forward {
             self.search_matches
@@ -961,15 +1031,29 @@ impl Editor {
         self.step_search(false);
     }
     fn step_search(&mut self, forward: bool) {
+        if self.search_revision != Some(self.active_buffer().revision()) {
+            let Some(query) = self.search_query.as_deref() else {
+                return;
+            };
+            self.search_matches = self.active_buffer().find_all(query, false);
+            self.search_revision = Some(self.active_buffer().revision());
+        }
         let len = self.search_matches.len();
         if len == 0 {
+            self.search_match_idx = None;
             return;
         }
-        let idx = self.search_match_idx.unwrap_or(0);
+        let position = self.active_cursor().position;
         let next = if forward == self.search_forward {
-            (idx + 1) % len
+            self.search_matches
+                .iter()
+                .position(|(start, _)| *start > position)
+                .unwrap_or(0)
         } else {
-            (idx + len - 1) % len
+            self.search_matches
+                .iter()
+                .rposition(|(start, _)| *start < position)
+                .unwrap_or(len - 1)
         };
         self.search_match_idx = Some(next);
         self.set_cursor(self.search_matches[next].0);
@@ -977,6 +1061,7 @@ impl Editor {
 
     fn clear_search(&mut self) {
         self.search_query = None;
+        self.search_revision = None;
         self.search_matches.clear();
         self.search_match_idx = None;
     }
@@ -1057,11 +1142,14 @@ mod tests {
             pending_text_object: None,
             visual_anchor: None,
             registers: RegisterManager::new(),
+            selected_register: None,
+            awaiting_register: false,
             undo: UndoManager::default(),
             search_query: None,
             search_forward: true,
             search_matches: Vec::new(),
             search_match_idx: None,
+            search_revision: None,
             window_command_pending: false,
         }
     }
@@ -1080,6 +1168,108 @@ mod tests {
             };
             editor.process_normal_key(KeyEvent::new(code, modifiers));
         }
+    }
+
+    #[test]
+    fn history_restores_saved_state_and_handles_branches() {
+        let file = tempfile::NamedTempFile::new_in(".").unwrap();
+        let mut editor = editor("alpha beta");
+        editor.active_buffer_mut().save_as(file.path()).unwrap();
+        keys(&mut editor, "x");
+        assert!(editor.active_buffer().is_modified());
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "alpha beta");
+        assert!(!editor.active_buffer().is_modified());
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(editor.active_buffer().is_modified());
+        editor.active_buffer_mut().save().unwrap();
+        keys(&mut editor, "u");
+        assert!(editor.active_buffer().is_modified());
+        keys(&mut editor, "x");
+        assert!(!editor.undo.can_redo());
+    }
+
+    #[test]
+    fn search_rebuilds_after_edit_and_undo() {
+        let mut editor = editor("é hit\nhit\nlast hit");
+        editor.search_query = Some("hit".into());
+        editor.perform_search();
+        assert_eq!(editor.active_cursor().position, Position::new(0, 2));
+        keys(&mut editor, "3x");
+        editor.search_next();
+        assert_eq!(editor.active_cursor().position, Position::new(1, 0));
+        keys(&mut editor, "u");
+        editor.set_cursor(Position::new(1, 0));
+        editor.search_prev();
+        assert_eq!(editor.active_cursor().position, Position::new(0, 2));
+        editor.clear_search();
+        editor.search_next();
+        assert!(editor.search_matches.is_empty());
+    }
+
+    #[test]
+    fn named_numbered_and_blackhole_registers() {
+        let mut editor = editor("one\ntwo\nthree\nfour");
+        keys(&mut editor, "\"ayy");
+        assert_eq!(editor.registers.get_named('a').unwrap().content(), "one\n");
+        keys(&mut editor, "jdd");
+        assert_eq!(editor.registers.get_named('1').unwrap().content(), "two\n");
+        keys(&mut editor, "\"_dd");
+        assert_eq!(editor.registers.unnamed().unwrap().content(), "two\n");
+        keys(&mut editor, "\"aP");
+        assert_eq!(editor.active_buffer().text(), "one\none\nfour");
+        keys(&mut editor, "\"Ayy");
+        assert_eq!(
+            editor.registers.get_named('a').unwrap().content(),
+            "one\none\n"
+        );
+        assert_eq!(editor.registers.get_named('0'), None);
+    }
+
+    #[test]
+    fn character_deletes_use_small_or_selected_registers() {
+        let mut editor = editor("abcdef");
+        keys(&mut editor, "x");
+        assert_eq!(
+            editor
+                .registers
+                .for_put(Some(RegisterType::SmallDelete))
+                .unwrap()
+                .content(),
+            "a"
+        );
+        keys(&mut editor, "\"bx");
+        assert_eq!(editor.registers.get_named('b').unwrap().content(), "b");
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "bcdef");
+    }
+
+    #[test]
+    fn split_views_share_edits_and_keep_independent_cursors() {
+        let mut editor = editor("one\ntwo\nthree");
+        editor.windows.split_vertical(24, 80);
+        let previous = editor.windows.active_window().unwrap().buffer.clone();
+        editor.set_cursor(Position::new(1, 0));
+        editor.sync_views(previous);
+        let previous = editor.windows.active_window().unwrap().buffer.clone();
+        keys(&mut editor, "dd");
+        editor.sync_views(previous);
+        assert_eq!(editor.active_buffer().text(), "one\nthree");
+        assert!(Rc::ptr_eq(
+            &editor.windows.windows[0].buffer,
+            &editor.windows.windows[1].buffer
+        ));
+        editor.windows.prev_window();
+        assert_eq!(editor.active_cursor().position, Position::origin());
+        assert_eq!(editor.active_buffer().text(), "one\nthree");
+        let previous = editor.windows.active_window().unwrap().buffer.clone();
+        keys(&mut editor, "u");
+        editor.sync_views(previous);
+        assert_eq!(editor.active_buffer().text(), "one\ntwo\nthree");
+        assert!(Rc::ptr_eq(
+            &editor.windows.windows[0].buffer,
+            &editor.windows.windows[1].buffer
+        ));
     }
 
     #[test]
