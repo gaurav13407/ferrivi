@@ -1,6 +1,7 @@
 //! rustvim - A Neovim-inspired modal editor in Rust.
 
 mod core;
+mod lsp;
 mod tui;
 
 use crate::core::{
@@ -78,6 +79,8 @@ struct Editor {
     search_revision: Option<u64>,
     // Window command state (for Ctrl-w)
     window_command_pending: bool,
+    lsp: Option<lsp::Client>,
+    diagnostics: Vec<lsp_types::Diagnostic>,
 }
 
 /// Text object kind for two-key sequences (iw, aw, i", a").
@@ -173,12 +176,15 @@ impl Editor {
             search_match_idx: None,
             search_revision: None,
             window_command_pending: false,
+            lsp: None,
+            diagnostics: Vec::new(),
         })
     }
 
     /// Run the main editor loop.
     fn run(&mut self) -> Result<()> {
         while !self.quit {
+            self.poll_lsp();
             if let Some((lines, offset)) = &mut self.keymap_help {
                 let (_, height) = crossterm::terminal::size()?;
                 self.renderer
@@ -953,7 +959,43 @@ impl Editor {
     }
 
     fn execute_command(&mut self, cmd: &str) {
+        if let Some(arguments) = cmd.trim().strip_prefix("lspstart ") {
+            self.start_lsp(arguments);
+            return;
+        }
         match cmd.trim() {
+            "lspstart" => self.message = Some("Usage: :lspstart executable [arguments]".into()),
+            "lspstop" => {
+                self.lsp = None;
+                self.diagnostics.clear();
+                self.message = Some("Language server stopped".into());
+            }
+            "diagnostics" => {
+                let lines = self
+                    .diagnostics
+                    .iter()
+                    .map(|d| {
+                        format!(
+                            "{}:{} {:?} {}",
+                            d.range.start.line + 1,
+                            d.range.start.character + 1,
+                            d.severity,
+                            d.message.replace('\n', " ")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                self.keymap_help = Some((
+                    if lines.is_empty() {
+                        vec!["No diagnostics".into()]
+                    } else {
+                        lines
+                    },
+                    0,
+                ));
+            }
+            "diagnosticnext" | "diagnosticprev" => {
+                self.goto_diagnostic(cmd.trim() == "diagnosticnext");
+            }
             "keymaps" => self.keymap_help = Some((self.input_handler.keymap_descriptions(), 0)),
             "reloadkeys" => {
                 match tui::config::Keymaps::load(std::path::Path::new("keymaps.toml")) {
@@ -992,6 +1034,102 @@ impl Editor {
                 self.windows.close_active();
             }
             _ => eprintln!("Unknown command: {cmd}"),
+        }
+    }
+
+    fn start_lsp(&mut self, arguments: &str) {
+        let words = match lsp::command_words(arguments) {
+            Ok(words) if !words.is_empty() => words,
+            _ => {
+                self.message = Some("Usage: :lspstart executable [arguments]".into());
+                return;
+            }
+        };
+        let buffer = self.active_buffer();
+        let Some(path) = buffer.file_path() else {
+            self.message = Some("Save the buffer to a file before starting LSP".into());
+            return;
+        };
+        let args = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
+        match lsp::Client::start(
+            &words[0],
+            &args,
+            path,
+            buffer.text(),
+            buffer.revision(),
+            buffer.save_generation(),
+        ) {
+            Ok(client) => {
+                self.lsp = Some(client);
+                self.diagnostics.clear();
+                self.message = Some("Starting language server".into());
+            }
+            Err(error) => self.message = Some(format!("LSP: {error:#}")),
+        }
+    }
+
+    fn poll_lsp(&mut self) {
+        let Some(mut client) = self.lsp.take() else {
+            return;
+        };
+        let buffer = self.active_buffer();
+        let events: Vec<_> = client.events().collect();
+        let changed = client.sync(
+            || buffer.text(),
+            buffer.revision(),
+            buffer.save_generation(),
+        );
+        if changed {
+            self.diagnostics.clear();
+        }
+        let mut stopped = false;
+        for event in events {
+            match event {
+                lsp::Event::Ready => self.message = Some("Language server ready".into()),
+                lsp::Event::Diagnostics {
+                    version,
+                    diagnostics,
+                } => {
+                    if version.is_none_or(|v| v == client.version()) {
+                        self.diagnostics = diagnostics;
+                    }
+                }
+                lsp::Event::Error(error) => self.message = Some(format!("LSP: {error}")),
+                lsp::Event::Stopped => {
+                    stopped = true;
+                    self.diagnostics.clear();
+                }
+            }
+        }
+        if !stopped {
+            self.lsp = Some(client);
+        }
+    }
+
+    fn goto_diagnostic(&mut self, forward: bool) {
+        let cursor = self.active_cursor().position;
+        let mut positions: Vec<_> = self
+            .diagnostics
+            .iter()
+            .map(|d| lsp::position_to_editor(self.active_buffer().rope(), d.range.start))
+            .collect();
+        positions.sort_unstable();
+        let target = if forward {
+            positions
+                .iter()
+                .copied()
+                .find(|p| *p > cursor)
+                .or_else(|| positions.first().copied())
+        } else {
+            positions
+                .iter()
+                .rev()
+                .copied()
+                .find(|p| *p < cursor)
+                .or_else(|| positions.last().copied())
+        };
+        if let Some(target) = target {
+            self.set_cursor(target);
         }
     }
 
@@ -1151,6 +1289,8 @@ mod tests {
             search_match_idx: None,
             search_revision: None,
             window_command_pending: false,
+            lsp: None,
+            diagnostics: Vec::new(),
         }
     }
 

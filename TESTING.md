@@ -70,3 +70,7 @@ On macOS arm64, offline locked tests passed 159 with 0 failed and 1 ignored. For
 ## Milestone 5 groundwork
 
 On macOS arm64, offline locked tests passed 164 with 0 failed and 1 ignored. Formatting, all-targets Clippy with warnings denied and the release build passed. A project-local PTY smoke test opened a Rust file with color enabled, observed color escape sequences and quit successfully. The active Rust coloring uses the local tokenizer. Unit tests cover UTF-8 edit coordinates, capture mapping, overlap resolution and cache invalidation. The Tree-sitter parser and query adapter still need testing with a linked grammar. Windows and Linux remain unverified.
+
+## Milestone 6 verification
+
+Offline locked tests use an in-memory protocol peer for initialization, incremental synchronization, stale diagnostics and shutdown. Tests also cover framing limits, URI encoding and UTF-16 positions. A macOS arm64 PTY smoke test launched a project-local Python fixture server, displayed its diagnostic and quit cleanly. This does not verify a production language server or Windows/Linux process behavior.

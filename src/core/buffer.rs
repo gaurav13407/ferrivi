@@ -29,6 +29,7 @@ pub struct Buffer {
     modified: bool,
     saved: Rope,
     revision: u64,
+    save_generation: u64,
 }
 
 #[allow(dead_code)]
@@ -42,6 +43,7 @@ impl Buffer {
             modified: false,
             saved: Rope::new(),
             revision: 0,
+            save_generation: 0,
         }
     }
 
@@ -61,6 +63,7 @@ impl Buffer {
             file_path: Some(path.to_path_buf()),
             modified: false,
             revision: 0,
+            save_generation: 0,
         })
     }
 
@@ -101,6 +104,10 @@ impl Buffer {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn save_generation(&self) -> u64 {
+        self.save_generation
     }
 
     /// Get the number of lines in the buffer.
@@ -261,6 +268,7 @@ impl Buffer {
         self.file_path = Some(path.to_path_buf());
         self.saved = self.rope.clone();
         self.modified = false;
+        self.save_generation = self.save_generation.wrapping_add(1);
         Ok(())
     }
 

@@ -329,6 +329,7 @@ dependencies = [
  "crossterm",
  "lsp-types",
  "ropey",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

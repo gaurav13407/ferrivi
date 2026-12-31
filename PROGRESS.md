@@ -11,7 +11,7 @@
 - [x] 3. Operators, motions, text objects, counts. Independently verified and pushed as 23a65c0. Counted line operators, composed counts, character edits, word/line/find motions and text objects have regression coverage.
 - [x] 4. Undo/redo, search, registers, splits. Local checks passed and checkpoint pushed as 4756dc4.
 - [ ] 5. Tree-sitter highlighting. Query engine and rendering groundwork are in place. Rust currently uses a local tokenizer. A linked grammar and integration tests remain pending.
-- [ ] 6. LSP startup, document synchronization, diagnostics.
+- [x] 6. LSP startup, document synchronization, diagnostics. Local protocol and process smoke checks passed. Real language-server and Windows/Linux verification remain pending.
 - [ ] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion.
 - [ ] 8. Definition, hover, rename and fuzzy file finder.
 - [ ] 9. Additional Neovim basics.
@@ -19,7 +19,7 @@
 
 ## Next checkpoint
 
-Finish milestone 5 by registering a Tree-sitter grammar and verifying real query captures and incremental parsing. A dependency fetch was rejected by automatic approval review because of the earlier no-install instruction. Explicit approval is needed before fetching a grammar.
+Milestone 6 has local verification. Milestone 7 covers completion. Milestone 5 still needs a linked Tree-sitter grammar and real query integration tests. Fetching the grammar requires approval.
 
 ## Release plan
 
@@ -80,3 +80,9 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Added cached syntax rendering and an offline Rust tokenizer. Other file types remain plain text without a registered grammar.
 - No grammar is linked or registered. The Tree-sitter parsing path has not been exercised against a real grammar.
 - Offline macOS arm64 checks passed 164 tests with 1 ignored, formatting, all-targets Clippy and release build. A PTY smoke test confirmed color escape sequences and clean quit for a Rust file with color enabled. Windows and Linux remain unverified.
+
+## Milestone 6 implementation
+- Explicit :lspstart and :lspstop manage a local language server without a shell or automatic installation.
+- Background JSON-RPC transport negotiates document synchronization, sends open/change/save/close and handles shutdown.
+- Diagnostics are listed and navigable, with UTF-16 conversion and version filtering. Unversioned diagnostics cannot be checked for staleness.
+- Offline protocol tests and a project-local fixture process passed on macOS arm64. No real language server or Windows/Linux execution has been verified.
