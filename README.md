@@ -35,6 +35,10 @@ For a file-backed buffer, use `:lspstart executable [arguments]` to start an alr
 
 Use `:diagnostics` to list the current document's diagnostics, `:diagnosticnext` and `:diagnosticprev` to navigate, and `:lspstop` to stop the server. The client supports UTF-16 positions and negotiates document synchronization with the server. Unversioned diagnostics cannot be checked for staleness. No server is installed automatically.
 
+## Completion
+
+In Insert mode, completion appears after typing a word prefix of at least two characters or after `.` or `:`. Use Ctrl-Space to request it explicitly. Use Up/Down to select, Tab or Enter to accept, and Escape to leave Insert mode. Candidates come from nearby buffer words and, when supported, the active language server. Plain-text LSP edits and additional edits are supported. Snippet completions are skipped.
+
 ## Checks
 
 Run `cargo fmt --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked`. CI is configured for macOS, Windows and Linux. See [TESTING.md](TESTING.md) for the scope of local verification and [PROGRESS.md](PROGRESS.md) for remaining work.

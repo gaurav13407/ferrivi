@@ -1,5 +1,6 @@
 //! rustvim - A Neovim-inspired modal editor in Rust.
 
+mod completion;
 mod core;
 mod lsp;
 mod tui;
@@ -81,6 +82,8 @@ struct Editor {
     window_command_pending: bool,
     lsp: Option<lsp::Client>,
     diagnostics: Vec<lsp_types::Diagnostic>,
+    completion: completion::Popup,
+    lsp_ready: bool,
 }
 
 /// Text object kind for two-key sequences (iw, aw, i", a").
@@ -178,6 +181,8 @@ impl Editor {
             window_command_pending: false,
             lsp: None,
             diagnostics: Vec::new(),
+            completion: completion::Popup::default(),
+            lsp_ready: false,
         })
     }
 
@@ -185,6 +190,7 @@ impl Editor {
     fn run(&mut self) -> Result<()> {
         while !self.quit {
             self.poll_lsp();
+            self.poll_completion();
             if let Some((lines, offset)) = &mut self.keymap_help {
                 let (_, height) = crossterm::terminal::size()?;
                 self.renderer
@@ -219,13 +225,22 @@ impl Editor {
                 EditorMode::VisualBlock => Mode::VisualBlock,
             };
 
+            let completion_labels = self.completion.shown.then(|| {
+                self.completion
+                    .items
+                    .iter()
+                    .map(|c| c.label.clone())
+                    .collect::<Vec<_>>()
+            });
             self.renderer.render_windows(
                 &self.windows,
                 mode,
                 command_display,
                 self.visual_anchor.as_ref(),
-                width as usize,
-                height as usize,
+                (width as usize, height as usize),
+                completion_labels
+                    .as_deref()
+                    .map(|labels| (labels, self.completion.selected)),
             )?;
 
             // Handle input based on mode
@@ -751,12 +766,141 @@ impl Editor {
             if let Event::Key(key) = event::read()? {
                 self.message = None;
                 let previous = self.windows.active_window().unwrap().buffer.clone();
+                if (key.code == KeyCode::Null || key.code == KeyCode::Char(' '))
+                    && (key
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::CONTROL)
+                        || key.code == KeyCode::Null)
+                {
+                    self.request_completion();
+                    self.sync_views(previous);
+                    return Ok(());
+                }
+                if self.completion.shown {
+                    match key.code {
+                        KeyCode::Down => self.completion.move_selection(true),
+                        KeyCode::Up => self.completion.move_selection(false),
+                        KeyCode::Tab | KeyCode::Enter => self.accept_completion(),
+                        KeyCode::Esc => {
+                            self.completion.clear();
+                            let action = self.input_handler.process_insert_key(key);
+                            self.execute_insert_action(action);
+                        }
+                        _ => {
+                            let action = self.input_handler.process_insert_key(key);
+                            self.execute_insert_action(action);
+                        }
+                    }
+                    self.sync_views(previous);
+                    return Ok(());
+                }
                 let action = self.input_handler.process_insert_key(key);
                 self.execute_insert_action(action);
                 self.sync_views(previous);
             }
         }
         Ok(())
+    }
+
+    fn completion_signature(&self) -> (u64, usize) {
+        (self.active_buffer().revision(), self.active_cursor().offset)
+    }
+
+    fn poll_completion(&mut self) {
+        if self.mode != EditorMode::Insert {
+            self.completion.clear();
+            return;
+        }
+        let signature = self.completion_signature();
+        if self.completion.signature != Some(signature) {
+            self.completion.clear();
+            self.completion.signature = Some(signature);
+            self.completion.changed = Some(std::time::Instant::now());
+        }
+        if self
+            .completion
+            .changed
+            .is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(120))
+        {
+            self.completion.changed = None;
+            let (_, prefix) = completion::prefix(self.active_buffer(), signature.1);
+            let trigger = signature
+                .1
+                .checked_sub(1)
+                .and_then(|i| self.active_buffer().rope().get_char(i))
+                .is_some_and(|c| matches!(c, '.' | ':'));
+            if prefix.chars().count() >= 2 || trigger {
+                self.request_completion();
+            }
+        }
+    }
+
+    fn request_completion(&mut self) {
+        let signature = self.completion_signature();
+        let cursor = *self.active_cursor();
+        let buffer = self.active_buffer();
+        let line = buffer.rope().line(cursor.position.row);
+        let units = line
+            .chars()
+            .take(cursor.position.col)
+            .map(char::len_utf16)
+            .sum::<usize>();
+        let position = lsp_types::Position::new(cursor.position.row as u32, units as u32);
+        let items = completion::candidates(buffer, cursor.offset, Vec::new());
+        self.completion.signature = Some(signature);
+        self.completion.changed = None;
+        self.completion.selected = 0;
+        self.completion.shown = !items.is_empty();
+        self.completion.items = items;
+        self.completion.request = if self.lsp_ready {
+            self.lsp.as_mut().map(|client| client.complete(position))
+        } else {
+            None
+        };
+    }
+
+    fn accept_completion(&mut self) {
+        if self.completion.signature != Some(self.completion_signature()) {
+            self.completion.clear();
+            return;
+        }
+        let Some(candidate) = self.completion.items.get(self.completion.selected).cloned() else {
+            return;
+        };
+        let Some(position) = completion::cursor_after(&candidate) else {
+            return;
+        };
+        if !completion::valid_edits(&candidate.edits)
+            || candidate
+                .edits
+                .iter()
+                .any(|e| e.range.end > self.active_buffer().rope().len_chars())
+        {
+            return;
+        }
+        let mut edits = candidate.edits;
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        for edit in edits {
+            let removed = self
+                .active_buffer()
+                .rope()
+                .slice(edit.range.clone())
+                .to_string();
+            if self
+                .active_buffer_mut()
+                .replace_chars(edit.range.start, edit.range.end, &edit.text)
+                .is_ok()
+            {
+                self.undo.record(UndoAction::Replace {
+                    offset: edit.range.start,
+                    removed,
+                    inserted: edit.text,
+                });
+            }
+        }
+        self.set_cursor(Cursor::from_offset(self.active_buffer().rope(), position).position);
+        self.completion.clear();
+        self.completion.signature = Some(self.completion_signature());
     }
 
     fn execute_insert_action(&mut self, action: KeyAction) {
@@ -967,6 +1111,8 @@ impl Editor {
             "lspstart" => self.message = Some("Usage: :lspstart executable [arguments]".into()),
             "lspstop" => {
                 self.lsp = None;
+                self.lsp_ready = false;
+                self.completion.clear();
                 self.diagnostics.clear();
                 self.message = Some("Language server stopped".into());
             }
@@ -1061,6 +1207,7 @@ impl Editor {
         ) {
             Ok(client) => {
                 self.lsp = Some(client);
+                self.lsp_ready = false;
                 self.diagnostics.clear();
                 self.message = Some("Starting language server".into());
             }
@@ -1085,7 +1232,11 @@ impl Editor {
         let mut stopped = false;
         for event in events {
             match event {
-                lsp::Event::Ready => self.message = Some("Language server ready".into()),
+                lsp::Event::Ready => {
+                    self.lsp_ready = true;
+                    self.completion.clear();
+                    self.message = Some("Language server ready".into());
+                }
                 lsp::Event::Diagnostics {
                     version,
                     diagnostics,
@@ -1094,9 +1245,26 @@ impl Editor {
                         self.diagnostics = diagnostics;
                     }
                 }
+                lsp::Event::Completion { id, items } => {
+                    if self.mode == EditorMode::Insert
+                        && self.completion.request == Some(id)
+                        && self.completion.signature == Some(self.completion_signature())
+                    {
+                        self.completion.items = completion::candidates(
+                            self.active_buffer(),
+                            self.active_cursor().offset,
+                            items,
+                        );
+                        self.completion.selected = 0;
+                        self.completion.shown = !self.completion.items.is_empty();
+                        self.completion.request = None;
+                    }
+                }
                 lsp::Event::Error(error) => self.message = Some(format!("LSP: {error}")),
                 lsp::Event::Stopped => {
                     stopped = true;
+                    self.lsp_ready = false;
+                    self.completion.clear();
                     self.diagnostics.clear();
                 }
             }
@@ -1291,6 +1459,8 @@ mod tests {
             window_command_pending: false,
             lsp: None,
             diagnostics: Vec::new(),
+            completion: completion::Popup::default(),
+            lsp_ready: false,
         }
     }
 
@@ -1410,6 +1580,27 @@ mod tests {
             &editor.windows.windows[0].buffer,
             &editor.windows.windows[1].buffer
         ));
+    }
+
+    #[test]
+    fn completion_acceptance_groups_edits_and_rejects_stale_plans() {
+        let mut editor = editor("alpha al");
+        editor.set_cursor(Position::new(0, 8));
+        keys(&mut editor, "i");
+        editor.request_completion();
+        assert!(editor.completion.shown);
+        editor.accept_completion();
+        assert_eq!(editor.active_buffer().text(), "alpha alpha");
+        editor.execute_insert_action(KeyAction::ExitInsert);
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "alpha al");
+
+        editor.mode = EditorMode::Insert;
+        editor.set_cursor(Position::new(0, 8));
+        editor.request_completion();
+        editor.active_buffer_mut().insert("x");
+        editor.accept_completion();
+        assert_eq!(editor.active_buffer().text(), "alpha alx");
     }
 
     #[test]

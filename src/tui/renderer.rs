@@ -405,9 +405,10 @@ impl Renderer {
         mode: Mode,
         command: Option<&str>,
         visual_anchor: Option<&Cursor>,
-        width: usize,
-        height: usize,
+        size: (usize, usize),
+        completion: Option<(&[String], usize)>,
     ) -> io::Result<()> {
+        let (width, height) = size;
         if let Some(window) = windows.active_window() {
             self.syntax.update(&window.buffer);
         }
@@ -419,6 +420,9 @@ impl Renderer {
         // Render each window
         for window in windows.windows() {
             self.render_window(window, mode, visual_anchor, content_height, width)?;
+        }
+        if let (Some(window), Some((labels, selected))) = (windows.active_window(), completion) {
+            self.render_completion(window, labels, selected, content_height, width)?;
         }
 
         // Render status line (for active window)
@@ -443,6 +447,71 @@ impl Renderer {
         }
 
         self.stdout.flush()?;
+        Ok(())
+    }
+
+    fn render_completion(
+        &mut self,
+        window: &Window,
+        labels: &[String],
+        selected: usize,
+        max_rows: usize,
+        terminal_width: usize,
+    ) -> io::Result<()> {
+        let (first, _) = window.visible_range_for_height(window.height);
+        let row = window.position.0 + window.cursor.position.row.saturating_sub(first);
+        let col = window.position.1
+            + (window.buffer.len_lines().to_string().len() + 1)
+            + window
+                .buffer
+                .visual_col(window.cursor.position, self.tab_width.max(1));
+        let width = window
+            .position
+            .1
+            .saturating_add(window.width)
+            .min(terminal_width)
+            .saturating_sub(col);
+        if width == 0 || row >= max_rows || labels.is_empty() {
+            return Ok(());
+        }
+        let count = labels.len().min(8).min(max_rows);
+        let below = max_rows.saturating_sub(row + 1);
+        let (top, count) = if below >= count {
+            (row + 1, count)
+        } else if row >= count {
+            (row - count, count)
+        } else {
+            (row + 1, below.min(count))
+        };
+        let start = selected
+            .saturating_sub(count.saturating_sub(1))
+            .min(labels.len().saturating_sub(count));
+        for (index, label) in labels.iter().enumerate().skip(start).take(count) {
+            let mut text = String::new();
+            let mut used = 0;
+            for ch in label.chars().filter(|c| !c.is_control()) {
+                let size = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if used + size > width {
+                    break;
+                }
+                text.push(ch);
+                used += size;
+            }
+            text.push_str(&" ".repeat(width.saturating_sub(used)));
+            let background = if index == selected {
+                crossterm::style::Color::DarkBlue
+            } else {
+                crossterm::style::Color::DarkGrey
+            };
+            queue!(
+                self.stdout,
+                cursor::MoveTo(col as u16, (top + index - start) as u16),
+                crossterm::style::SetBackgroundColor(background),
+                SetForegroundColor(crossterm::style::Color::White),
+                Print(text),
+                ResetColor
+            )?;
+        }
         Ok(())
     }
 

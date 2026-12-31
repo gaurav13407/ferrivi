@@ -38,6 +38,10 @@ fn file_uri(path: &Path) -> Result<Uri> {
 enum Command {
     Change(String),
     Save,
+    Complete {
+        id: u64,
+        position: lsp_types::Position,
+    },
     Stop,
 }
 
@@ -47,6 +51,10 @@ pub enum Event {
     Diagnostics {
         version: Option<i32>,
         diagnostics: Vec<Diagnostic>,
+    },
+    Completion {
+        id: u64,
+        items: Vec<lsp_types::CompletionItem>,
     },
     Error(String),
     Stopped,
@@ -58,6 +66,7 @@ pub struct Client {
     revision: u64,
     save_generation: u64,
     version: i32,
+    next_request: u64,
 }
 
 impl Client {
@@ -127,6 +136,7 @@ impl Client {
             revision,
             save_generation,
             version: 1,
+            next_request: 100,
         })
     }
 
@@ -151,6 +161,13 @@ impl Client {
 
     pub fn version(&self) -> i32 {
         self.version
+    }
+
+    pub fn complete(&mut self, position: lsp_types::Position) -> u64 {
+        let id = self.next_request;
+        self.next_request = self.next_request.saturating_add(1);
+        let _ = self.commands.send(Command::Complete { id, position });
+        id
     }
 
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
@@ -253,7 +270,10 @@ where
         let root = std::env::current_dir().ok().and_then(|p| file_uri(&p).ok());
         write_message(&mut output, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "processId":std::process::id(),"rootUri":root,
-            "capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"publishDiagnostics":{"versionSupport":true}}}
+            "capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{
+                "publishDiagnostics":{"versionSupport":true},
+                "completion":{"completionItem":{"snippetSupport":false,"insertReplaceSupport":false}}
+            }}
         }})).await?;
         let mut ready = false;
         let mut version = 1i32;
@@ -264,6 +284,8 @@ where
         let mut change_kind = 0;
         let mut save = false;
         let mut save_text = false;
+        let mut completion_supported = false;
+        let mut pending_completion = None;
         loop {
             tokio::select! {
                 command = commands.recv(), if !shutting_down => match command {
@@ -287,6 +309,19 @@ where
                             write_message(&mut output, json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":params})).await?;
                         } else if !ready { saved = true; }
                     }
+                    Some(Command::Complete { id, position }) => {
+                        if let Some(previous) = pending_completion.take() {
+                            write_message(&mut output, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":previous}})).await?;
+                        }
+                        if ready && completion_supported {
+                            write_message(&mut output, json!({"jsonrpc":"2.0","id":id,"method":"textDocument/completion","params":{
+                                "textDocument":{"uri":uri},"position":position
+                            }})).await?;
+                            pending_completion = Some(id);
+                        } else {
+                            let _ = events.send(Event::Completion { id, items: Vec::new() });
+                        }
+                    }
                     Some(Command::Stop) | None => {
                         if !ready { break; }
                         if open_close {
@@ -305,6 +340,7 @@ where
                         let encoding = message.pointer("/result/capabilities/positionEncoding").and_then(Value::as_str);
                         if encoding.is_some_and(|e| e != "utf-16") { return Err(anyhow!("Unsupported position encoding")); }
                         let sync = &message["result"]["capabilities"]["textDocumentSync"];
+                        completion_supported = message["result"]["capabilities"]["completionProvider"].is_object();
                         if let Some(kind) = sync.as_u64() {
                             change_kind = kind;
                             open_close = kind != 0;
@@ -330,6 +366,13 @@ where
                     } else if shutting_down && message.get("id") == Some(&json!(2)) && message.get("method").is_none() {
                         write_message(&mut output, json!({"jsonrpc":"2.0","method":"exit"})).await?;
                         break;
+                    } else if message.get("method").is_none() && message.get("id").and_then(Value::as_u64).is_some_and(|id| id >= 100) {
+                        let id = message["id"].as_u64().unwrap_or(0);
+                        if pending_completion == Some(id) { pending_completion = None; }
+                        let result = &message["result"];
+                        let items = if result.is_array() { result.clone() } else { result["items"].clone() };
+                        let items = serde_json::from_value(items).unwrap_or_default();
+                        let _ = events.send(Event::Completion { id, items });
                     } else if message.get("method") == Some(&json!("textDocument/publishDiagnostics")) {
                         let params = &message["params"];
                         if params["uri"] == json!(uri) && params.get("version").and_then(Value::as_i64).is_none_or(|v| v >= i64::from(version)) {
@@ -478,13 +521,22 @@ mod tests {
                 });
                 let init = read_message(&mut server_input).await.unwrap().unwrap();
                 assert_eq!(init["method"], "initialize");
-                write_message(&mut server_output, json!({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":2,"save":true}}}})).await.unwrap();
+                write_message(&mut server_output, json!({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":2,"save":true},"completionProvider":{}}}})).await.unwrap();
                 assert_eq!(read_message(&mut server_input).await.unwrap().unwrap()["method"], "initialized");
                 assert_eq!(read_message(&mut server_input).await.unwrap().unwrap()["method"], "textDocument/didOpen");
                 commands.send(Command::Change("new".into())).unwrap();
                 let change = read_message(&mut server_input).await.unwrap().unwrap();
                 assert_eq!(change["params"]["textDocument"]["version"], 2);
                 assert_eq!(change["params"]["contentChanges"][0]["text"], "new");
+                commands.send(Command::Complete { id: 100, position: lsp_types::Position::new(0, 3) }).unwrap();
+                let request = read_message(&mut server_input).await.unwrap().unwrap();
+                assert_eq!(request["method"], "textDocument/completion");
+                assert_eq!(request["id"], 100);
+                write_message(&mut server_output, json!({"jsonrpc":"2.0","id":100,"result":{"isIncomplete":false,"items":[{"label":"newer"}]}})).await.unwrap();
+                loop {
+                    if received.try_iter().any(|event| matches!(event, Event::Completion { id: 100, items } if items.len() == 1 && items[0].label == "newer")) { break; }
+                    tokio::task::yield_now().await;
+                }
                 write_message(&mut server_output, json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{
                     "uri":"file:///fixture.rs","version":1,"diagnostics":[]}})).await.unwrap();
                 write_message(&mut server_output, json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{

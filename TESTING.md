@@ -74,3 +74,7 @@ On macOS arm64, offline locked tests passed 164 with 0 failed and 1 ignored. For
 ## Milestone 6 verification
 
 Offline locked tests use an in-memory protocol peer for initialization, incremental synchronization, stale diagnostics and shutdown. Tests also cover framing limits, URI encoding and UTF-16 positions. A macOS arm64 PTY smoke test launched a project-local Python fixture server, displayed its diagnostic and quit cleanly. This does not verify a production language server or Windows/Linux process behavior.
+
+## Milestone 7 verification
+
+On macOS arm64, offline locked tests passed 171 with 1 ignored, along with formatting, all-targets Clippy and the release build. Tests cover ranking, UTF-16 edit conversion, overlap rejection, grouped undo, stale plans and an in-memory LSP completion exchange. A project-local PTY smoke test accepted a buffer completion and saved the expected bytes. Production language-server completion and Windows/Linux execution remain unverified.
