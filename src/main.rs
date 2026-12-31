@@ -395,19 +395,18 @@ impl Editor {
                     let linewise = reg.is_linewise();
                     let cursor = *self.active_cursor();
                     let after = matches!(action, KeyAction::PasteAfter);
-                    let buffer = self.active_buffer_mut();
-                    let position = if linewise {
-                        Position::new(cursor.position.row + usize::from(after), 0)
-                    } else {
-                        Cursor::from_offset(
-                            buffer.rope(),
-                            (cursor.offset + usize::from(after)).min(buffer.rope().len_chars()),
-                        )
-                        .position
-                    };
-                    let text = if linewise { format!("{text}\n") } else { text };
-                    buffer.insert_at(position, &text);
-                    self.set_cursor(position);
+                    let edit = crate::core::put::put(
+                        self.active_buffer_mut(),
+                        cursor,
+                        &text,
+                        linewise,
+                        after,
+                    );
+                    self.undo.record(UndoAction::Insert {
+                        position: edit.position,
+                        text: edit.text,
+                    });
+                    self.set_cursor(edit.cursor);
                 }
             }
             KeyAction::Undo | KeyAction::Redo => {

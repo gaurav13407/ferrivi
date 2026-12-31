@@ -6,6 +6,7 @@ pub mod insert;
 pub mod motion;
 pub mod operator;
 pub mod position;
+pub mod put;
 pub mod register;
 pub mod undo;
 pub mod window;

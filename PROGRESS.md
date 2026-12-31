@@ -36,3 +36,4 @@ Extend milestone 2 with insertion variants and keymap support across modes, then
 - [ ] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
 
 Manual observations and their limitations are recorded in [TESTING.md](TESTING.md).
+- [x] Fix linewise yank/put adding an extra blank line. Put now normalizes line endings and records undo; regression covers V j y P content.
