@@ -1,10 +1,14 @@
-# rustvim
+# ferrivi
 
-A Rust terminal editor inspired by Neovim. See PROGRESS.md for implemented features and remaining work.
+A modal terminal text editor written in Rust, inspired by Neovim. Ferrivi combines familiar editing commands with configurable keymaps, language-server tooling, and local Lua plugins. See [PROGRESS.md](PROGRESS.md) for current limitations and remaining work.
+
+## Install
+
+The proposed release name is ferrivi. Crates.io publication is pending. Build from source for now.
 
 ## Run
 
-From the repository root, run `cargo run -- path/to/file`. A missing file opens as a new buffer. Use `:w`, `:q` or `:wq` to save or quit.
+Run `rustvim path/to/file` after building and installing the current source, or from the repository root run `cargo run --locked -- path/to/file`. A missing file opens as a new buffer. Use `:w`, `:q` or `:wq` to save or quit.
 
 ## Keymaps
 
