@@ -2,12 +2,15 @@
 
 pub mod buffer;
 pub mod cursor;
+pub mod edit;
+pub mod find;
 pub mod insert;
 pub mod motion;
 pub mod operator;
 pub mod position;
 pub mod put;
 pub mod register;
+pub mod text_object;
 pub mod undo;
 pub mod window;
 

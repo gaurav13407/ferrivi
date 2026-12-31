@@ -43,6 +43,7 @@ pub struct Renderer {
     stdout: io::Stdout,
     tab_width: usize,
     show_line_numbers: bool,
+    terminal_active: bool,
 }
 
 #[allow(dead_code)]
@@ -56,7 +57,18 @@ impl Renderer {
             stdout,
             tab_width: 4,
             show_line_numbers: true,
+            terminal_active: true,
         })
+    }
+
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self {
+            stdout: io::stdout(),
+            tab_width: 4,
+            show_line_numbers: true,
+            terminal_active: false,
+        }
     }
 
     /// Set tab width.
@@ -337,6 +349,9 @@ impl Renderer {
 
     /// Clean up terminal on exit.
     pub fn cleanup(&mut self) -> io::Result<()> {
+        if !self.terminal_active {
+            return Ok(());
+        }
         execute!(
             self.stdout,
             terminal::LeaveAlternateScreen,
@@ -344,6 +359,7 @@ impl Renderer {
             ResetColor,
         )?;
         terminal::disable_raw_mode()?;
+        self.terminal_active = false;
         Ok(())
     }
 

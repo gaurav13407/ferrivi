@@ -28,6 +28,24 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("first_non_whitespace", Move(FirstNonWhitespace)),
         ("first_line", Move(FirstLine)),
         ("last_line", Move(LastLine)),
+        ("delete_chars", DeleteChars),
+        ("replace_char", ReplaceChar),
+        ("join_lines", JoinLines),
+        ("match_bracket", Move(MatchBracket)),
+        ("page_down", Move(PageDown)),
+        ("page_up", Move(PageUp)),
+        ("find_forward", Find(crate::core::find::FindKind::Forward)),
+        ("find_backward", Find(crate::core::find::FindKind::Backward)),
+        (
+            "till_forward",
+            Find(crate::core::find::FindKind::TillForward),
+        ),
+        (
+            "till_backward",
+            Find(crate::core::find::FindKind::TillBackward),
+        ),
+        ("find_repeat", RepeatFind(true)),
+        ("find_reverse", RepeatFind(false)),
         ("delete", Operator(OperatorKind::Delete)),
         ("change", Operator(OperatorKind::Change)),
         ("yank", Operator(OperatorKind::Yank)),
@@ -102,6 +120,18 @@ impl Default for Keymap {
             (C('$'), M::NONE, "line_end"),
             (C('^'), M::NONE, "first_non_whitespace"),
             (C('G'), M::SHIFT, "last_line"),
+            (C('x'), M::NONE, "delete_chars"),
+            (C('r'), M::NONE, "replace_char"),
+            (C('J'), M::SHIFT, "join_lines"),
+            (C('%'), M::NONE, "match_bracket"),
+            (C('f'), M::NONE, "find_forward"),
+            (C('F'), M::SHIFT, "find_backward"),
+            (C('t'), M::NONE, "till_forward"),
+            (C('T'), M::SHIFT, "till_backward"),
+            (C(';'), M::NONE, "find_repeat"),
+            (C(','), M::NONE, "find_reverse"),
+            (C('d'), M::CONTROL, "page_down"),
+            (C('u'), M::CONTROL, "page_up"),
             (C('d'), M::NONE, "delete"),
             (C('c'), M::NONE, "change"),
             (C('y'), M::NONE, "yank"),
@@ -200,8 +230,15 @@ impl Keymap {
         let mut map = Self::default();
         map.sequences
             .retain(|_, action| matches!(action, KeyAction::Move(_)));
-        map.bindings
-            .retain(|_, action| matches!(action, KeyAction::Move(_) | KeyAction::Operator(_)));
+        map.bindings.retain(|_, action| {
+            matches!(
+                action,
+                KeyAction::Move(_)
+                    | KeyAction::Operator(_)
+                    | KeyAction::Find(_)
+                    | KeyAction::RepeatFind(_)
+            )
+        });
         for (code, modifiers) in [
             (KeyCode::Esc, KeyModifiers::NONE),
             (KeyCode::Char('v'), KeyModifiers::NONE),

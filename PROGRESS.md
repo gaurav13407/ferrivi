@@ -7,8 +7,8 @@
 
 ## Milestones
 - [x] 1. Open, move, insert, save.
-- [x] 2. Modes and keymaps checkpoint. Named bindings for normal, insert, visual, command and window actions; project-local overrides, sequence validation, listing and reload. Awaiting independent review and user commit/push.
-- [ ] 3. Operators, motions, text objects, counts. Counted line operators remain broken, including 2dd. Motion semantics, text objects and count composition need further tests against Neovim.
+- [x] 2. Modes and keymaps checkpoint. Named bindings for normal, insert, visual, command and window actions; project-local overrides, sequence validation, listing and reload. Independently verified and pushed as 2bb32fa.
+- [ ] 3. Operators, motions, text objects, counts. Implementation and local checks complete; awaiting independent checkpoint verification. Counted line operators, composed counts, character edits, word/line/find motions and text objects have regression coverage.
 - [ ] 4. Undo/redo, search, registers, splits. Basic implementations exist; search invalidation, register semantics and mixed split layouts need verification.
 - [ ] 5. Tree-sitter highlighting.
 - [ ] 6. LSP startup, document synchronization, diagnostics.
@@ -19,7 +19,11 @@
 
 ## Next checkpoint
 
-After independent testing and the user's authorized commit and push, begin milestone 3 with counted operators. Cover 2dd, multiplied operator/motion counts and count cancellation. Compare behavior with headless Neovim.
+Independently test milestone 3 before committing or pushing. Verify 2dd, 2d3d, 2d2w, dG, 2dk at the first line, counted text objects and find/till motions, undo/redo and count cancellation. After approval and the user's commit/push, begin milestone 4.
+
+## Release plan
+
+After the checkpoint is tested, validate a distinct crates.io package name. `ferrivi` is tentative. The existing `rustvim` crate belongs to another owner according to the user. Prepare versioned release packaging with an explicit minimal file list and inspect the package contents. Plan an update notification that checks available versions and offers an explicit user-triggered update command. Never install updates silently. No publication, credentials, license selection, commit or push is authorized by this plan.
 
 ## Plugin installer plan
 
@@ -36,7 +40,7 @@ Implement the manager in Rust with a project-local fixture source for tests. Pro
 - [x] Open nonexistent paths as new buffers, preserving the save path.
 - [x] Fix middle-line undo and group insert sessions, with Unicode coverage.
 - [x] Render the viewport around the active cursor and test far-line navigation.
-- [ ] Implement counted line operators, including the reported 2dd case.
+- [x] Implement counted line operators, including the reported 2dd case.
 - [x] Complete configurable mode keymaps, listing and reload commands.
 - [ ] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
 
@@ -51,3 +55,15 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - [x] Three-platform CI matrix configured.
 - [ ] Windows and Linux CI results await a remote run.
 - [ ] Plugin keymap registration belongs to milestone 10.
+
+## Milestone 3 feature log
+- Counted operators and motions compose their counts, including doubled line operators and cancellation.
+- Operator ranges now support inclusive word ends, complete word/quote/pair text objects, and linewise vertical motions.
+- Added counted character deletion/replacement, joining, character find/till and repeat, bracket matching and page motions.
+- Exact character replacements preserve undo/redo and line endings. Added editor-level tests and checked selected commands against headless Neovim.
+- Local offline locked checks pass. Independent testing found an EOF discrepancy addressed in the follow-up below. Three-platform CI for this milestone remains pending.
+
+## Milestone 3 independent follow-up
+- Independent macOS arm64 testing passed 147 tests with 1 ignored, release build, formatting and all-targets Clippy. Terminal comparisons passed the commands listed in TESTING.md, with one counted EOF discrepancy.
+- Fixed counted dd, cc and yy at the final logical line to preserve the buffer, register, mode and undo history. Added regression tests for EOF, clipping and undo/redo.
+- The independent macOS arm64 retest passed after the EOF fix. Formatting, all-targets Clippy, offline locked tests (151 passed, 1 ignored) and release build passed. The ignored renderer test passed separately in a terminal. Release TUI comparisons confirmed the EOF fix and counted operations as recorded in TESTING.md. Windows and Linux milestone 3 verification remains pending CI.

@@ -24,6 +24,9 @@ pub enum MotionKind {
     FirstNonWhitespace,
     FirstLine,
     LastLine,
+    MatchBracket,
+    PageDown,
+    PageUp,
     // Text objects
     InnerWord,
     AroundWord,
@@ -48,6 +51,9 @@ impl MotionKind {
             MotionKind::FirstNonWhitespace => Box::new(FirstNonWhitespace),
             MotionKind::FirstLine => Box::new(FirstLine),
             MotionKind::LastLine => Box::new(LastLine),
+            MotionKind::MatchBracket => Box::new(crate::core::find::MatchBracket),
+            MotionKind::PageDown => Box::new(crate::core::motion::DownCount(10)),
+            MotionKind::PageUp => Box::new(crate::core::motion::UpCount(10)),
             MotionKind::InnerWord => Box::new(InnerWord),
             MotionKind::AroundWord => Box::new(AroundWord),
             MotionKind::InnerQuote => Box::new(InnerQuote),
@@ -138,6 +144,11 @@ pub enum KeyAction {
     SearchPrev,
     /// Clear search highlight.
     SearchClear,
+    DeleteChars,
+    ReplaceChar,
+    JoinLines,
+    Find(crate::core::find::FindKind),
+    RepeatFind(bool),
     WindowPrefix,
     WindowNext,
     WindowLeft,
@@ -296,6 +307,10 @@ impl InputHandler {
         self.command_keymap = maps.command;
         self.window_keymap = maps.window;
         self.pending_keys.clear();
+    }
+
+    pub fn has_prefix(&self) -> bool {
+        !self.pending_keys.is_empty()
     }
 
     pub fn clear_prefix(&mut self) {

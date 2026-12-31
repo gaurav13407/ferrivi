@@ -36,3 +36,29 @@ The independent real-terminal checks passed for missing-file creation and save, 
 The local follow-up reran offline locked formatting, Clippy, tests and the release build on macOS arm64. All passed with 130 tests passed, 0 failed and 1 ignored, with no test-build warnings.
 
 The independent retest also confirmed that reloading a conflicting key prefix produced a line-numbered error and preserved the old mappings. The local follow-up moved `format_key` above the test module and passed formatting, all-targets Clippy with warnings denied, offline locked tests and the offline locked release build on macOS arm64.
+
+## Milestone 2 CI result
+
+The user reported GitHub Actions run 52908036066 on commit 2bb32fa succeeded on macos-latest, windows-latest and ubuntu-latest. Windows and Ubuntu logs each reported 130 passed, 0 failed and 1 ignored, with formatting and Clippy passing. This was automated milestone 2 CI only. It did not include interactive TUI testing or verify milestone 3.
+
+## Milestone 3 checkpoint
+
+Local macOS arm64 checks passed offline with locked dependencies. The suite reported 147 passed, 0 failed and 1 ignored, and formatting, all-targets Clippy with warnings denied and the release build passed.
+
+Project-local PTY runs compared saved bytes with headless Neovim using `-u NONE -i NONE -n`. Comparisons covered counted line and word operators, text objects, find/till, line motions, joins, replacements and changes. Initial comparisons exposed boundary issues with dG and 2dk and selection of the next pair. These cases passed after correction. Windows and Linux milestone 3 compilation and runtime await CI.
+
+## Independent milestone 3 verification and EOF follow-up
+
+The independent macOS arm64 run passed 147 tests with 1 ignored, an offline locked release build, formatting and all-targets Clippy with warnings denied. Real-terminal saved bytes matched Neovim 0.12.6 for 2dd with undo/redo, 2d2w, dG, jj2dk, 2yyP, 2cc, nested fbdi(, Escape count cancellation, Unicode wdw, 3J, 3rZ and 3x.
+
+The independent run also found that a huge j count reached line five safely, but subsequent 99dd deleted that line while Neovim G99dd retained all five lines. Local Neovim comparisons showed counted dd, cc and yy at the last logical line leave the buffer and register unchanged. Starting before the last line clips an oversized count to the remaining lines. A trailing newline does not create an additional logical line for this operation. Regression tests cover all three operators, terminated and unterminated files, clipping, register and mode preservation, and undo/redo.
+
+These follow-up checks are local to macOS arm64. Milestone 3 Windows and Linux execution remains unverified pending CI.
+
+After the EOF fix, local macOS arm64 offline locked tests passed 151 with 0 failed and 1 ignored. Formatting, all-targets Clippy with warnings denied and the release build also passed. These results do not establish Windows or Linux compatibility for milestone 3.
+
+## Final independent milestone 3 retest
+
+The independent macOS arm64 retest passed formatting, all-targets Clippy with warnings denied, offline locked tests (151 passed, 0 failed, 1 ignored) and the release build. The ignored renderer construction test passed separately in a real terminal. Release TUI saved bytes matched Neovim 0.12.6 for G99dd, 2cc with REPLACED, 2yyP, yy then G99yy then P, and 2d2w. G99cc remained in Normal mode and left the buffer unchanged.
+
+Windows and Linux milestone 3 remain unverified pending CI.

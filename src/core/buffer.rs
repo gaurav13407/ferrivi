@@ -167,6 +167,20 @@ impl Buffer {
         Ok(())
     }
 
+    /// Replace a character range, preserving exact line endings.
+    pub fn replace_chars(&mut self, start: usize, end: usize, text: &str) -> Result<()> {
+        if start > end || end > self.rope.len_chars() {
+            return Err(BufferError::InvalidPosition(format!(
+                "Invalid character range {start}..{end}"
+            )));
+        }
+        self.rope.remove(start..end);
+        self.rope.insert(start, text);
+        self.cursor.sync_position(&self.rope);
+        self.modified = true;
+        Ok(())
+    }
+
     /// Delete from cursor position by character count.
     pub fn delete_chars(&mut self, count: usize) {
         let start = self.cursor.offset;

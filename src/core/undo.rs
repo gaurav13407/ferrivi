@@ -17,6 +17,12 @@ pub enum UndoAction {
     },
     /// Delete a line.
     DeleteLine { line: usize, deleted_text: String },
+    /// Replace exact character offsets, including line endings.
+    Replace {
+        offset: usize,
+        removed: String,
+        inserted: String,
+    },
     /// Multiple actions grouped together (for compound operations).
     Group(Vec<UndoAction>),
 }
@@ -141,6 +147,14 @@ impl UndoManager {
                 let new_line = *line.min(&buffer.len_lines().saturating_sub(1));
                 cursor.set_position(buffer.rope(), Position::new(new_line, 0));
             }
+            UndoAction::Replace {
+                offset,
+                removed,
+                inserted,
+            } => {
+                let _ = buffer.replace_chars(*offset, offset + removed.chars().count(), inserted);
+                cursor.set_offset(buffer.rope(), *offset + inserted.chars().count());
+            }
             UndoAction::Group(actions) => {
                 for action in actions {
                     self.apply(buffer, cursor, action);
@@ -174,6 +188,14 @@ impl UndoManager {
                 // Inverse of delete line is insert line
                 buffer.insert_at(Position::new(*line, 0), deleted_text);
                 cursor.set_position(buffer.rope(), Position::new(*line, 0));
+            }
+            UndoAction::Replace {
+                offset,
+                removed,
+                inserted,
+            } => {
+                let _ = buffer.replace_chars(*offset, offset + inserted.chars().count(), removed);
+                cursor.set_offset(buffer.rope(), *offset);
             }
             UndoAction::Group(actions) => {
                 // Apply inverse in reverse order

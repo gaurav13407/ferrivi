@@ -4,7 +4,7 @@ mod core;
 mod tui;
 
 use crate::core::{
-    motion::{Down, Motion},
+    motion::Motion,
     operator::*,
     position::Position,
     register::RegisterManager,
@@ -56,6 +56,10 @@ struct Editor {
     // Operator state
     pending_operator: Option<OperatorKind>,
     pending_count: Option<usize>,
+    operator_count: Option<usize>,
+    pending_find: Option<core::find::FindKind>,
+    pending_replace: Option<usize>,
+    last_find: Option<(core::find::FindKind, char)>,
     // Text object state (for iw, aw, i", a" etc.)
     pending_text_object: Option<TextObjectKind>,
     // Visual mode state
@@ -150,6 +154,10 @@ impl Editor {
             keymap_help: None,
             pending_operator: None,
             pending_count: None,
+            operator_count: None,
+            pending_find: None,
+            pending_replace: None,
+            last_find: None,
             pending_text_object: None,
             visual_anchor: None,
             registers: RegisterManager::new(),
@@ -242,35 +250,80 @@ impl Editor {
             self.handle_window_command(key);
             return;
         }
-        if let KeyCode::Char(c @ '1'..='9') = key.code {
-            let digit = c as usize - '0' as usize;
-            self.pending_count = Some(
-                self.pending_count
-                    .map_or(digit, |n| n * 10 + digit)
-                    .min(9999),
-            );
+        if key.code == KeyCode::Esc {
+            self.pending_count = None;
+            self.pending_operator = None;
+            self.pending_text_object = None;
+            self.pending_find = None;
+            self.pending_replace = None;
+            self.operator_count = None;
+            self.input_handler.clear_prefix();
+            return;
+        }
+        if let Some(count) = self.pending_replace.take() {
+            if let KeyCode::Char(c) = key.code {
+                let cursor = *self.active_cursor();
+                let edit =
+                    crate::core::edit::characters(self.active_buffer_mut(), cursor, count, Some(c));
+                self.record_edit(edit);
+            }
+            return;
+        }
+        if let Some(kind) = self.pending_find.take() {
+            if let KeyCode::Char(target) = key.code {
+                self.last_find = Some((kind, target));
+                self.apply_find(kind, target, false);
+            } else {
+                self.pending_operator = None;
+                self.pending_count = None;
+                self.operator_count = None;
+            }
+            return;
+        }
+        if self.consume_count_key(key) {
             return;
         }
         if let Some(kind) = self.pending_text_object.take() {
-            let motion = match (kind, key.code) {
-                (TextObjectKind::Inner, KeyCode::Char('w')) => Some(MotionKind::InnerWord),
-                (TextObjectKind::Around, KeyCode::Char('w')) => Some(MotionKind::AroundWord),
-                (TextObjectKind::Inner, KeyCode::Char('"')) => Some(MotionKind::InnerQuote),
-                (TextObjectKind::Around, KeyCode::Char('"')) => Some(MotionKind::AroundQuote),
+            use crate::core::text_object::{Object, TextObject};
+            let around = kind == TextObjectKind::Around;
+            let object = match key.code {
+                KeyCode::Char('w') => Some(Object::Word { around }),
+                KeyCode::Char(q @ ('"' | '\'' | '`')) => Some(Object::Quote { quote: q, around }),
+                KeyCode::Char('(' | ')' | 'b') => Some(Object::Pair {
+                    open: '(',
+                    close: ')',
+                    around,
+                }),
+                KeyCode::Char('[' | ']') => Some(Object::Pair {
+                    open: '[',
+                    close: ']',
+                    around,
+                }),
+                KeyCode::Char('{' | '}' | 'B') => Some(Object::Pair {
+                    open: '{',
+                    close: '}',
+                    around,
+                }),
                 _ => None,
             };
-            if let (Some(kind), Some(op)) = (motion, self.pending_operator.take()) {
-                self.apply_operator(op, kind.motion());
+            if let (Some(object), Some(op)) = (object, self.pending_operator.take()) {
+                let count = self.take_operator_count();
+                self.apply_operator(op, Box::new(TextObject { object, count }));
+            } else {
+                self.operator_count = None;
+                self.pending_count = None;
             }
             return;
         }
         if self.pending_operator.is_some() {
             match key.code {
                 KeyCode::Char('i') => {
+                    self.input_handler.clear_prefix();
                     self.pending_text_object = Some(TextObjectKind::Inner);
                     return;
                 }
                 KeyCode::Char('a') => {
+                    self.input_handler.clear_prefix();
                     self.pending_text_object = Some(TextObjectKind::Around);
                     return;
                 }
@@ -280,26 +333,73 @@ impl Editor {
         let cursor = *self.active_cursor();
         let buffer = self.windows.active_window().unwrap().buffer.clone();
         let action = self.input_handler.process_key(key, &buffer, &cursor);
+        if self.pending_operator.is_some()
+            && !matches!(
+                action,
+                KeyAction::Move(_)
+                    | KeyAction::OperatorLine(_)
+                    | KeyAction::Find(_)
+                    | KeyAction::RepeatFind(_)
+                    | KeyAction::None
+            )
+        {
+            self.pending_operator = None;
+            self.pending_count = None;
+            self.operator_count = None;
+            self.input_handler.clear_prefix();
+            return;
+        }
+        if action == KeyAction::None && !self.input_handler.has_prefix() {
+            self.pending_operator = None;
+            self.pending_count = None;
+            self.operator_count = None;
+        }
         self.execute_action(action);
+    }
+
+    fn consume_count_key(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers == crossterm::event::KeyModifiers::NONE {
+            if let KeyCode::Char(c) = key.code {
+                if c.is_ascii_digit() && (c != '0' || self.pending_count.is_some()) {
+                    let digit = c as usize - '0' as usize;
+                    self.pending_count = Some(
+                        self.pending_count
+                            .unwrap_or(0)
+                            .saturating_mul(10)
+                            .saturating_add(digit)
+                            .min(9999),
+                    );
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn apply_operator(&mut self, op: OperatorKind, motion: Box<dyn Motion>) {
         let cursor = *self.active_cursor();
         let buffer = self.active_buffer();
-        let end = motion.apply(buffer, &cursor).position;
-        let (start, end) = if cursor.position > end {
-            (end, cursor.position)
-        } else {
-            (cursor.position, end)
-        };
-        let from = Cursor::from_position(buffer.rope(), start).offset;
-        let to = Cursor::from_position(buffer.rope(), end).offset;
+        if motion.linewise() {
+            let target = motion.apply(buffer, &cursor).position.row;
+            if target == cursor.position.row && motion.needs_line_movement() {
+                return;
+            }
+            let start = cursor.position.row.min(target);
+            let count = cursor.position.row.abs_diff(target) + 1;
+            let cursor = Cursor::from_position(buffer.rope(), Position::new(start, 0));
+            self.apply_line_operator(op, cursor, count);
+            return;
+        }
+        let (from, to) = motion.operator_range(buffer, &cursor);
         let deleted_text = buffer.rope().slice(from..to).to_string();
+        if matches!(op, OperatorKind::Change) {
+            self.undo.start_group();
+        }
         if !matches!(op, OperatorKind::Yank) && from != to {
-            self.undo.record(UndoAction::Delete {
-                start,
-                end,
-                deleted_text,
+            self.undo.record(UndoAction::Replace {
+                offset: from,
+                removed: deleted_text,
+                inserted: String::new(),
             });
         }
         let buffer = self.active_buffer_mut();
@@ -311,7 +411,32 @@ impl Editor {
         self.set_cursor(result.cursor.position);
         self.registers.set_unnamed(result.text, result.linewise);
         if matches!(op, OperatorKind::Change) {
+            self.mode = EditorMode::Insert;
+        }
+    }
+
+    fn apply_line_operator(&mut self, op: OperatorKind, cursor: Cursor, count: usize) {
+        let line_op = match op {
+            OperatorKind::Delete => LineOp::Delete,
+            OperatorKind::Change => LineOp::Change,
+            OperatorKind::Yank => LineOp::Yank,
+        };
+        let Some(result) = operate_lines(self.active_buffer_mut(), cursor, count, line_op) else {
+            return;
+        };
+        if matches!(op, OperatorKind::Change) {
             self.undo.start_group();
+        }
+        if let Some((offset, removed, inserted)) = result.edit {
+            self.undo.record(UndoAction::Replace {
+                offset,
+                removed,
+                inserted,
+            });
+        }
+        self.set_cursor(result.cursor.position);
+        self.registers.set_unnamed(result.register, true);
+        if matches!(op, OperatorKind::Change) {
             self.mode = EditorMode::Insert;
         }
     }
@@ -319,41 +444,42 @@ impl Editor {
     fn execute_action(&mut self, action: KeyAction) {
         match action {
             KeyAction::Move(kind) => {
-                let count = self.pending_count.take().unwrap_or(1);
-                let motion = self.motion_with_count(kind, count);
-                if let Some(op) = self.pending_operator.take() {
+                let op = self.pending_operator.take();
+                let count = if op.is_some() {
+                    let explicit = self.operator_count.is_some() || self.pending_count.is_some();
+                    let count = self.take_operator_count();
+                    explicit.then_some(count)
+                } else {
+                    self.pending_count.take()
+                };
+                let motion = if matches!(op, Some(OperatorKind::Change))
+                    && kind == MotionKind::WordForward
+                    && self
+                        .active_buffer()
+                        .rope()
+                        .get_char(self.active_cursor().offset)
+                        .is_some_and(|c| !c.is_whitespace())
+                {
+                    Box::new(crate::core::motion::ChangeWord(count.unwrap_or(1))) as Box<dyn Motion>
+                } else {
+                    self.motion_with_count(kind, count)
+                };
+                if let Some(op) = op {
                     self.apply_operator(op, motion);
                 } else {
                     let cursor = motion.apply(self.active_buffer(), self.active_cursor());
                     self.set_cursor(cursor.position);
                 }
             }
-            KeyAction::Operator(op) => self.pending_operator = Some(op),
+            KeyAction::Operator(op) => {
+                self.pending_operator = Some(op);
+                self.operator_count = self.pending_count.take();
+            }
             KeyAction::OperatorLine(op) => {
                 self.pending_operator = None;
+                let count = self.take_operator_count();
                 let cursor = *self.active_cursor();
-                let line = cursor.position.row;
-                if !matches!(op, OperatorKind::Yank) {
-                    let deleted_text = self
-                        .active_buffer()
-                        .line_slice(line)
-                        .map(|slice| slice.to_string())
-                        .unwrap_or_default();
-                    self.undo
-                        .record(UndoAction::DeleteLine { line, deleted_text });
-                }
-                let buffer = self.active_buffer_mut();
-                let result = match op {
-                    OperatorKind::Delete => DeleteLine.apply(buffer, &cursor, &Down),
-                    OperatorKind::Change => ChangeLine.apply(buffer, &cursor, &Down),
-                    OperatorKind::Yank => YankLine.apply(buffer, &cursor, &Down),
-                };
-                self.set_cursor(result.cursor.position);
-                self.registers.set_unnamed(result.text, result.linewise);
-                if matches!(op, OperatorKind::Change) {
-                    self.undo.start_group();
-                    self.mode = EditorMode::Insert;
-                }
+                self.apply_line_operator(op, cursor, count);
             }
             KeyAction::EnterInsert
             | KeyAction::Append
@@ -443,6 +569,35 @@ impl Editor {
                 }
                 self.set_cursor(cursor.position);
             }
+            KeyAction::DeleteChars => {
+                let count = self.pending_count.take().unwrap_or(1);
+                let cursor = *self.active_cursor();
+                let edit =
+                    crate::core::edit::characters(self.active_buffer_mut(), cursor, count, None);
+                self.record_edit(edit);
+            }
+            KeyAction::ReplaceChar => {
+                self.pending_replace = Some(self.pending_count.take().unwrap_or(1))
+            }
+            KeyAction::JoinLines => {
+                let count = self.pending_count.take().unwrap_or(2);
+                let cursor = *self.active_cursor();
+                let edit = crate::core::edit::join(self.active_buffer_mut(), cursor, count);
+                self.record_edit(edit);
+            }
+            KeyAction::Find(kind) => {
+                self.input_handler.clear_prefix();
+                self.pending_find = Some(kind);
+            }
+            KeyAction::RepeatFind(forward) => {
+                if let Some((kind, target)) = self.last_find {
+                    self.apply_find(if forward { kind } else { kind.reversed() }, target, true);
+                } else {
+                    self.pending_operator = None;
+                    self.pending_count = None;
+                    self.operator_count = None;
+                }
+            }
             KeyAction::WindowPrefix => self.window_command_pending = true,
             KeyAction::SearchForward => self.start_search(true),
             KeyAction::SearchBackward => self.start_search(false),
@@ -453,11 +608,73 @@ impl Editor {
         }
     }
 
-    fn motion_with_count(&self, kind: MotionKind, count: usize) -> Box<dyn Motion> {
+    fn record_edit(&mut self, edit: Option<crate::core::edit::Edit>) {
+        if let Some(edit) = edit {
+            self.undo.record(UndoAction::Replace {
+                offset: edit.offset,
+                removed: edit.removed,
+                inserted: edit.inserted,
+            });
+            self.set_cursor(edit.cursor.position);
+        }
+    }
+
+    fn apply_find(&mut self, kind: core::find::FindKind, target: char, repeat: bool) {
+        use crate::core::find::FindMotion;
+        let op = self.pending_operator.take();
+        let count = if op.is_some() {
+            self.take_operator_count()
+        } else {
+            self.pending_count.take().unwrap_or(1)
+        };
+        let motion = FindMotion {
+            kind,
+            target,
+            count,
+            repeat,
+        };
+        let cursor = *self.active_cursor();
+        if let Some(op) = op {
+            let (start, end) = motion.operator_range(self.active_buffer(), &cursor);
+            if start != end {
+                self.apply_operator(op, Box::new(motion));
+            }
+        } else {
+            let target = motion.apply(self.active_buffer(), &cursor);
+            self.set_cursor(target.position);
+        }
+    }
+
+    fn take_operator_count(&mut self) -> usize {
+        let count = self
+            .operator_count
+            .unwrap_or(1)
+            .saturating_mul(self.pending_count.take().unwrap_or(1))
+            .min(9999);
+        self.operator_count = None;
+        count
+    }
+
+    fn motion_with_count(&self, kind: MotionKind, count: Option<usize>) -> Box<dyn Motion> {
         use crate::core::motion::*;
-        match kind {
-            MotionKind::Up => Box::new(UpCount(count)),
-            MotionKind::Down => Box::new(DownCount(count)),
+        match (kind, count) {
+            (MotionKind::PageDown, count) => Box::new(DownCount(count.unwrap_or_else(|| {
+                self.windows
+                    .active_window()
+                    .map_or(10, |window| (window.height / 2).max(1))
+            }))),
+            (MotionKind::PageUp, count) => Box::new(UpCount(count.unwrap_or_else(|| {
+                self.windows
+                    .active_window()
+                    .map_or(10, |window| (window.height / 2).max(1))
+            }))),
+            (MotionKind::FirstLine | MotionKind::LastLine, Some(n)) => Box::new(GotoLine(n)),
+            (MotionKind::Up, Some(n)) => Box::new(UpCount(n)),
+            (MotionKind::Down, Some(n)) => Box::new(DownCount(n)),
+            (_, Some(n)) if n > 1 => Box::new(RepeatedMotion {
+                motion: kind.motion(),
+                count: n,
+            }),
             _ => kind.motion(),
         }
     }
@@ -571,6 +788,21 @@ impl Editor {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 let previous = self.windows.active_window().unwrap().buffer.clone();
+                if key.code == KeyCode::Esc {
+                    self.pending_count = None;
+                    self.pending_find = None;
+                    self.input_handler.clear_prefix();
+                } else if let Some(kind) = self.pending_find.take() {
+                    if let KeyCode::Char(target) = key.code {
+                        self.last_find = Some((kind, target));
+                        self.apply_find(kind, target, false);
+                    }
+                    self.sync_views(previous);
+                    return Ok(());
+                } else if self.consume_count_key(key) {
+                    self.sync_views(previous);
+                    return Ok(());
+                }
                 let action = self.input_handler.process_visual_key(key);
                 self.execute_visual_action(action);
                 self.sync_views(previous);
@@ -583,8 +815,21 @@ impl Editor {
         let cursor = *self.active_cursor();
         match action {
             KeyAction::Move(kind) => {
-                let position = kind.motion().apply(self.active_buffer(), &cursor).position;
+                let count = self.pending_count.take();
+                let position = self
+                    .motion_with_count(kind, count)
+                    .apply(self.active_buffer(), &cursor)
+                    .position;
                 self.set_cursor(position);
+            }
+            KeyAction::Find(kind) => {
+                self.pending_find = Some(kind);
+                self.input_handler.clear_prefix();
+            }
+            KeyAction::RepeatFind(forward) => {
+                if let Some((kind, target)) = self.last_find {
+                    self.apply_find(if forward { kind } else { kind.reversed() }, target, true);
+                }
             }
             KeyAction::ExitVisual => {
                 self.mode = EditorMode::Normal;
@@ -783,4 +1028,171 @@ fn main() -> Result<()> {
     editor.renderer.cleanup()?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    fn editor(text: &str) -> Editor {
+        let mut buffer = Buffer::new();
+        buffer.insert(text);
+        buffer.set_cursor(Position::origin());
+        Editor {
+            windows: WindowManager::new(Rc::new(buffer), 24, 80),
+            mode: EditorMode::Normal,
+            renderer: Renderer::for_test(),
+            input_handler: InputHandler::new(),
+            quit: false,
+            command_buffer: String::new(),
+            message: None,
+            keymap_help: None,
+            pending_operator: None,
+            pending_count: None,
+            operator_count: None,
+            pending_find: None,
+            pending_replace: None,
+            last_find: None,
+            pending_text_object: None,
+            visual_anchor: None,
+            registers: RegisterManager::new(),
+            undo: UndoManager::default(),
+            search_query: None,
+            search_forward: true,
+            search_matches: Vec::new(),
+            search_match_idx: None,
+            window_command_pending: false,
+        }
+    }
+
+    fn keys(editor: &mut Editor, keys: &str) {
+        for c in keys.chars() {
+            let code = if c == '\u{1b}' {
+                KeyCode::Esc
+            } else {
+                KeyCode::Char(c)
+            };
+            let modifiers = if c.is_ascii_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            editor.process_normal_key(KeyEvent::new(code, modifiers));
+        }
+    }
+
+    #[test]
+    fn counted_line_operators_at_eof_preserve_register_mode_and_history() {
+        let original = "one\ntwo\nthree\nfour\nfive\n";
+        for command in ["99dd", "99yy", "99cc", "d99d", "2c99c"] {
+            let mut editor = editor(original);
+            keys(&mut editor, "yyG");
+            keys(&mut editor, command);
+            assert_eq!(editor.active_buffer().text(), original, "{command}");
+            assert_eq!(editor.mode, EditorMode::Normal, "{command}");
+            assert_eq!(editor.registers.unnamed().unwrap().content(), "one\n");
+            assert!(!editor.undo.can_undo(), "{command}");
+            keys(&mut editor, "P");
+            assert_eq!(
+                editor.active_buffer().text(),
+                "one\ntwo\nthree\nfour\none\nfive\n"
+            );
+            keys(&mut editor, "u");
+            assert_eq!(editor.active_buffer().text(), original);
+        }
+    }
+
+    #[test]
+    fn oversized_line_count_with_room_clips_and_round_trips() {
+        let original = "one\ntwo\nthree\nfour\nfive\n";
+        let mut editor = editor(original);
+        keys(&mut editor, "3j99dd");
+        assert_eq!(editor.active_buffer().text(), "one\ntwo\nthree\n");
+        assert_eq!(
+            editor.registers.unnamed().unwrap().content(),
+            "four\nfive\n"
+        );
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), original);
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(editor.active_buffer().text(), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn counted_line_operators_and_undo() {
+        let original = "one two three four\nsecond\nthird\nfourth";
+        let mut editor = editor(original);
+        keys(&mut editor, "2j2dd");
+        assert_eq!(editor.active_buffer().text(), "one two three four\nsecond");
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), original);
+        keys(&mut editor, "gg2d2d");
+        assert!(editor.active_buffer().is_empty());
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), original);
+    }
+
+    #[test]
+    fn operator_and_motion_counts_compose_and_cancel() {
+        let mut editor = editor("one two three four five six seven");
+        keys(&mut editor, "2d2w");
+        assert_eq!(editor.active_buffer().text(), "five six seven");
+        keys(&mut editor, "u2d\u{1b}w");
+        assert_eq!(
+            editor.active_buffer().text(),
+            "one two three four five six seven"
+        );
+        assert_eq!(editor.active_cursor().position, Position::new(0, 4));
+    }
+
+    #[test]
+    fn text_objects_and_find_operators_use_full_ranges() {
+        let mut editor = editor("one café three \"hello world\"");
+        keys(&mut editor, "wldiw");
+        assert_eq!(editor.active_buffer().text(), "one  three \"hello world\"");
+        keys(&mut editor, "u2f\"di\"");
+        assert_eq!(editor.active_buffer().text(), "one café three \"\"");
+    }
+
+    #[test]
+    fn linewise_motions_at_boundaries_and_g() {
+        let mut editor = editor("one\ntwo\nthree\n");
+        keys(&mut editor, "2dk");
+        assert_eq!(editor.active_buffer().text(), "one\ntwo\nthree\n");
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        keys(&mut editor, "dgg");
+        assert!(editor.active_buffer().is_empty());
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "one\ntwo\nthree\n");
+        editor.set_cursor(Position::origin());
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        assert!(editor.active_buffer().is_empty());
+    }
+
+    #[test]
+    fn counted_character_edits_and_undo() {
+        let mut editor = editor("abcdef\nsecond\nthird\n");
+        keys(&mut editor, "2x");
+        assert_eq!(editor.active_buffer().text(), "cdef\nsecond\nthird\n");
+        keys(&mut editor, "u2rZ");
+        assert_eq!(editor.active_buffer().text(), "ZZcdef\nsecond\nthird\n");
+        keys(&mut editor, "u");
+        editor.process_normal_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT));
+        assert_eq!(editor.active_buffer().text(), "abcdef second\nthird\n");
+        keys(&mut editor, "u");
+        assert_eq!(editor.active_buffer().text(), "abcdef\nsecond\nthird\n");
+    }
+
+    #[test]
+    fn counted_find_and_repeat() {
+        let mut editor = editor("a x b x c x");
+        keys(&mut editor, "2fx;");
+        assert_eq!(editor.active_cursor().offset, 10);
+        keys(&mut editor, ",");
+        assert_eq!(editor.active_cursor().offset, 6);
+        keys(&mut editor, "0d2fx");
+        assert_eq!(editor.active_buffer().text(), " c x");
+    }
 }

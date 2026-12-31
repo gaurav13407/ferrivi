@@ -108,7 +108,11 @@ impl Keymaps {
                     ),
                     "[keys.visual]" => matches!(
                         resolved,
-                        KeyAction::Move(_) | KeyAction::Operator(_) | KeyAction::ExitVisual
+                        KeyAction::Move(_)
+                            | KeyAction::Operator(_)
+                            | KeyAction::Find(_)
+                            | KeyAction::RepeatFind(_)
+                            | KeyAction::ExitVisual
                     ),
                     "[keys.window]" => matches!(
                         resolved,

@@ -7,6 +7,82 @@ use ropey::Rope;
 pub trait Motion {
     /// Apply the motion to a cursor, returning the new cursor position.
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor;
+
+    /// Character offsets covered when this motion is used with an operator.
+    fn operator_range(&self, buffer: &Buffer, cursor: &Cursor) -> (usize, usize) {
+        let end = self.apply(buffer, cursor).offset;
+        let start = cursor.offset.min(end);
+        let end = cursor.offset.max(end);
+        let end = if self.inclusive() && end < buffer.rope().len_chars() {
+            end + 1
+        } else {
+            end
+        };
+        (start, end)
+    }
+
+    fn inclusive(&self) -> bool {
+        false
+    }
+    fn linewise(&self) -> bool {
+        false
+    }
+    fn word_forward(&self) -> bool {
+        false
+    }
+    fn needs_line_movement(&self) -> bool {
+        false
+    }
+}
+
+/// Repeat a motion, stopping when the cursor no longer advances.
+pub struct RepeatedMotion {
+    pub motion: Box<dyn Motion>,
+    pub count: usize,
+}
+
+impl Motion for RepeatedMotion {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        let mut current = *cursor;
+        for _ in 0..self.count {
+            let next = self.motion.apply(buffer, &current);
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        current
+    }
+
+    fn operator_range(&self, buffer: &Buffer, cursor: &Cursor) -> (usize, usize) {
+        let mut current = *cursor;
+        for _ in 1..self.count {
+            let next = self.motion.apply(buffer, &current);
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        let (start, mut end) = self.motion.operator_range(buffer, &current);
+        if self.motion.word_forward()
+            && cursor.position.col == 0
+            && current.position.row > cursor.position.row
+            && self.motion.apply(buffer, &current).position.row > current.position.row
+        {
+            end = buffer.rope().line_to_char(current.position.row + 1);
+        }
+        (cursor.offset.min(start), cursor.offset.max(end))
+    }
+
+    fn inclusive(&self) -> bool {
+        self.motion.inclusive()
+    }
+    fn linewise(&self) -> bool {
+        self.motion.linewise()
+    }
+    fn needs_line_movement(&self) -> bool {
+        self.motion.needs_line_movement()
+    }
 }
 
 /// Motion: move left by one character.
@@ -17,7 +93,7 @@ pub struct Left;
 #[allow(dead_code)]
 impl Motion for Left {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        if cursor.offset == 0 {
+        if cursor.position.col == 0 {
             return *cursor;
         }
         let mut new_cursor = *cursor;
@@ -34,12 +110,22 @@ pub struct Right;
 #[allow(dead_code)]
 impl Motion for Right {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        if cursor.offset >= buffer.rope().len_chars() {
+        if cursor.position.col >= max_col_for_line(buffer.rope(), cursor.position.row) {
             return *cursor;
         }
         let mut new_cursor = *cursor;
         new_cursor.set_offset(buffer.rope(), cursor.offset + 1);
         new_cursor
+    }
+}
+
+/// Last logical line, excluding the rope's trailing empty line after a newline.
+fn last_buffer_line(buffer: &Buffer) -> usize {
+    let rope = buffer.rope();
+    if rope.len_chars() > 0 && rope.char(rope.len_chars() - 1) == '\n' {
+        rope.len_lines().saturating_sub(2)
+    } else {
+        rope.len_lines() - 1
     }
 }
 
@@ -66,6 +152,12 @@ impl Motion for Up {
         new_cursor.set_position(buffer.rope(), Position::new(target_row, target_col));
         new_cursor
     }
+    fn linewise(&self) -> bool {
+        true
+    }
+    fn needs_line_movement(&self) -> bool {
+        true
+    }
 }
 
 /// Motion: move down by one line.
@@ -76,7 +168,7 @@ pub struct Down;
 #[allow(dead_code)]
 impl Motion for Down {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        if cursor.position.row >= buffer.rope().len_lines().saturating_sub(1) {
+        if cursor.position.row >= last_buffer_line(buffer) {
             return *cursor;
         }
         let mut new_cursor = *cursor;
@@ -85,6 +177,12 @@ impl Motion for Down {
         let target_col = cursor.position.col.min(line_len);
         new_cursor.set_position(buffer.rope(), Position::new(target_row, target_col));
         new_cursor
+    }
+    fn linewise(&self) -> bool {
+        true
+    }
+    fn needs_line_movement(&self) -> bool {
+        true
     }
 }
 
@@ -132,10 +230,20 @@ pub struct EndOfLine;
 #[allow(dead_code)]
 impl Motion for EndOfLine {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let line_len = buffer.rope().line(cursor.position.row).len_chars();
+        let line_len = max_col_for_line(buffer.rope(), cursor.position.row);
         let mut new_cursor = *cursor;
         new_cursor.set_position(buffer.rope(), Position::new(cursor.position.row, line_len));
         new_cursor
+    }
+}
+
+fn word_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
     }
 }
 
@@ -147,30 +255,65 @@ pub struct WordForward;
 #[allow(dead_code)]
 impl Motion for WordForward {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        let len = buffer.rope().len_chars();
-        let mut offset = cursor.offset;
+        let rope = buffer.rope();
+        let len = rope.len_chars();
+        let mut offset = cursor.offset.min(len);
+        if offset < len {
+            let class = word_class(rope.char(offset));
+            while offset < len && word_class(rope.char(offset)) == class {
+                offset += 1;
+            }
+            while offset < len && word_class(rope.char(offset)) == 0 {
+                offset += 1;
+            }
+        }
+        Cursor::from_offset(rope, offset)
+    }
 
-        // Skip current word (non-whitespace)
-        while offset < len {
-            let ch = buffer.rope().char(offset);
-            if ch.is_whitespace() {
+    fn word_forward(&self) -> bool {
+        true
+    }
+
+    fn operator_range(&self, buffer: &Buffer, cursor: &Cursor) -> (usize, usize) {
+        let next = self.apply(buffer, cursor);
+        let end = if next.position.row > cursor.position.row {
+            let row = cursor.position.row;
+            buffer.rope().line_to_char(row) + max_col_for_line(buffer.rope(), row)
+        } else {
+            next.offset
+        };
+        (cursor.offset.min(end), cursor.offset.max(end))
+    }
+}
+
+/// Change through the end of the current word, without trailing whitespace.
+pub struct ChangeWord(pub usize);
+
+impl Motion for ChangeWord {
+    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
+        Cursor::from_offset(buffer.rope(), self.operator_range(buffer, cursor).1)
+    }
+
+    fn operator_range(&self, buffer: &Buffer, cursor: &Cursor) -> (usize, usize) {
+        let rope = buffer.rope();
+        let len = rope.len_chars();
+        let start = cursor.offset.min(len);
+        let mut end = start;
+        for n in 0..self.0.max(1) {
+            if n > 0 {
+                while end < len && word_class(rope.char(end)) == 0 {
+                    end += 1;
+                }
+            }
+            if end == len {
                 break;
             }
-            offset += 1;
-        }
-
-        // Skip whitespace
-        while offset < len {
-            let ch = buffer.rope().char(offset);
-            if !ch.is_whitespace() {
-                break;
+            let class = word_class(rope.char(end));
+            while end < len && word_class(rope.char(end)) == class {
+                end += 1;
             }
-            offset += 1;
         }
-
-        new_cursor.set_offset(buffer.rope(), offset);
-        new_cursor
+        (start, end)
     }
 }
 
@@ -182,51 +325,20 @@ pub struct WordBackward;
 #[allow(dead_code)]
 impl Motion for WordBackward {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        let mut offset = cursor.offset;
-
+        let rope = buffer.rope();
+        let mut offset = cursor.offset.min(rope.len_chars());
         if offset == 0 {
-            return new_cursor;
+            return *cursor;
         }
-
-        // Move back one to avoid being at boundary
         offset -= 1;
-
-        // Skip whitespace backward
-        while offset > 0 {
-            let ch = buffer.rope().char(offset);
-            if !ch.is_whitespace() {
-                break;
-            }
+        while offset > 0 && word_class(rope.char(offset)) == 0 {
             offset -= 1;
         }
-
-        // Skip word backward
-        while offset > 0 {
-            let ch = buffer.rope().char(offset);
-            if ch.is_whitespace() {
-                offset += 1;
-                break;
-            }
+        let class = word_class(rope.char(offset));
+        while offset > 0 && word_class(rope.char(offset - 1)) == class {
             offset -= 1;
         }
-
-        // If we're at 0 and it's whitespace, find first non-whitespace
-        if offset == 0 {
-            let ch = buffer.rope().char(0);
-            if ch.is_whitespace() {
-                while offset < buffer.rope().len_chars() {
-                    let ch = buffer.rope().char(offset);
-                    if !ch.is_whitespace() {
-                        break;
-                    }
-                    offset += 1;
-                }
-            }
-        }
-
-        new_cursor.set_offset(buffer.rope(), offset);
-        new_cursor
+        Cursor::from_offset(rope, offset)
     }
 }
 
@@ -238,37 +350,31 @@ pub struct WordEnd;
 #[allow(dead_code)]
 impl Motion for WordEnd {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        let len = buffer.rope().len_chars();
-        let mut offset = cursor.offset;
-
+        let rope = buffer.rope();
+        let len = rope.len_chars();
+        let mut offset = cursor.offset.min(len);
         if offset >= len {
-            return new_cursor;
+            return *cursor;
         }
-
-        // If on whitespace, skip to next word first
-        let ch = buffer.rope().char(offset);
-        if ch.is_whitespace() {
-            while offset < len {
-                let ch = buffer.rope().char(offset);
-                if !ch.is_whitespace() {
-                    break;
-                }
-                offset += 1;
-            }
-        }
-
-        // Move to end of word
-        while offset + 1 < len {
-            let ch = buffer.rope().char(offset + 1);
-            if ch.is_whitespace() {
-                break;
-            }
+        let class = word_class(rope.char(offset));
+        if class != 0 && (offset + 1 == len || word_class(rope.char(offset + 1)) != class) {
             offset += 1;
         }
+        while offset < len && word_class(rope.char(offset)) == 0 {
+            offset += 1;
+        }
+        if offset == len {
+            return *cursor;
+        }
+        let class = word_class(rope.char(offset));
+        while offset + 1 < len && word_class(rope.char(offset + 1)) == class {
+            offset += 1;
+        }
+        Cursor::from_offset(rope, offset)
+    }
 
-        new_cursor.set_offset(buffer.rope(), offset);
-        new_cursor
+    fn inclusive(&self) -> bool {
+        true
     }
 }
 
@@ -279,10 +385,12 @@ pub struct FirstLine;
 
 #[allow(dead_code)]
 impl Motion for FirstLine {
-    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        new_cursor.set_position(buffer.rope(), Position::new(0, cursor.position.col));
-        new_cursor
+    fn apply(&self, buffer: &Buffer, _cursor: &Cursor) -> Cursor {
+        FirstNonWhitespace.apply(buffer, &Cursor::origin())
+    }
+
+    fn linewise(&self) -> bool {
+        true
     }
 }
 
@@ -293,13 +401,14 @@ pub struct LastLine;
 
 #[allow(dead_code)]
 impl Motion for LastLine {
-    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let last_line = buffer.rope().len_lines().saturating_sub(1);
-        let line_len = buffer.rope().line(last_line).len_chars();
-        let col = cursor.position.col.min(line_len);
-        let mut new_cursor = *cursor;
-        new_cursor.set_position(buffer.rope(), Position::new(last_line, col));
-        new_cursor
+    fn apply(&self, buffer: &Buffer, _cursor: &Cursor) -> Cursor {
+        let cursor =
+            Cursor::from_position(buffer.rope(), Position::new(last_buffer_line(buffer), 0));
+        FirstNonWhitespace.apply(buffer, &cursor)
+    }
+
+    fn linewise(&self) -> bool {
+        true
     }
 }
 
@@ -310,16 +419,14 @@ pub struct GotoLine(pub usize);
 
 #[allow(dead_code)]
 impl Motion for GotoLine {
-    fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let line = self
-            .0
-            .saturating_sub(1)
-            .min(buffer.rope().len_lines().saturating_sub(1));
-        let line_len = buffer.rope().line(line).len_chars();
-        let col = cursor.position.col.min(line_len);
-        let mut new_cursor = *cursor;
-        new_cursor.set_position(buffer.rope(), Position::new(line, col));
-        new_cursor
+    fn apply(&self, buffer: &Buffer, _cursor: &Cursor) -> Cursor {
+        let row = self.0.saturating_sub(1).min(last_buffer_line(buffer));
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(row, 0));
+        FirstNonWhitespace.apply(buffer, &cursor)
+    }
+
+    fn linewise(&self) -> bool {
+        true
     }
 }
 
@@ -331,14 +438,15 @@ pub struct UpCount(pub usize);
 #[allow(dead_code)]
 impl Motion for UpCount {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        for _ in 0..self.0 {
-            new_cursor = Up.apply(buffer, &new_cursor);
-            if new_cursor.position.row == 0 {
-                break;
-            }
-        }
-        new_cursor
+        let row = cursor.position.row.saturating_sub(self.0);
+        Cursor::from_position(buffer.rope(), Position::new(row, cursor.position.col))
+    }
+
+    fn linewise(&self) -> bool {
+        true
+    }
+    fn needs_line_movement(&self) -> bool {
+        true
     }
 }
 
@@ -350,15 +458,19 @@ pub struct DownCount(pub usize);
 #[allow(dead_code)]
 impl Motion for DownCount {
     fn apply(&self, buffer: &Buffer, cursor: &Cursor) -> Cursor {
-        let mut new_cursor = *cursor;
-        let max_row = buffer.rope().len_lines().saturating_sub(1);
-        for _ in 0..self.0 {
-            if new_cursor.position.row >= max_row {
-                break;
-            }
-            new_cursor = Down.apply(buffer, &new_cursor);
-        }
-        new_cursor
+        let row = cursor
+            .position
+            .row
+            .saturating_add(self.0)
+            .min(last_buffer_line(buffer));
+        Cursor::from_position(buffer.rope(), Position::new(row, cursor.position.col))
+    }
+
+    fn linewise(&self) -> bool {
+        true
+    }
+    fn needs_line_movement(&self) -> bool {
+        true
     }
 }
 
@@ -550,6 +662,36 @@ mod tests {
         let mut buffer = Buffer::new();
         buffer.insert(text);
         buffer
+    }
+
+    #[test]
+    fn counted_vertical_motion_preserves_column_across_short_lines() {
+        let buffer = make_buffer("abcdef\nx\nabcdef\n");
+        let cursor = Cursor::from_position(buffer.rope(), Position::new(0, 4));
+        assert_eq!(
+            DownCount(2).apply(&buffer, &cursor).position,
+            Position::new(2, 4)
+        );
+        assert_eq!(
+            LastLine.apply(&buffer, &cursor).position,
+            Position::new(2, 0)
+        );
+        assert_eq!(
+            GotoLine(999).apply(&buffer, &cursor).position,
+            Position::new(2, 0)
+        );
+    }
+
+    #[test]
+    fn word_motions_distinguish_punctuation_and_unicode() {
+        let buffer = make_buffer("café::next word");
+        let cursor = Cursor::origin();
+        let punctuation = WordForward.apply(&buffer, &cursor);
+        assert_eq!(punctuation.offset, 4);
+        let next = WordForward.apply(&buffer, &punctuation);
+        assert_eq!(next.offset, 6);
+        assert_eq!(WordBackward.apply(&buffer, &next).offset, 4);
+        assert_eq!(WordEnd.apply(&buffer, &punctuation).offset, 5);
     }
 
     #[test]
