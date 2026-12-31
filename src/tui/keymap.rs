@@ -56,6 +56,9 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("backspace", Backspace),
         ("delete_char", DeleteChar),
         ("exit_visual", ExitVisual),
+        ("command_accept", CommandAccept),
+        ("command_cancel", CommandCancel),
+        ("command_backspace", CommandBackspace),
     ]
     .into_iter()
     .map(|(name, action)| NamedAction { name, action })
@@ -130,6 +133,19 @@ impl Keymap {
             (KeyCode::Enter, "insert_newline"),
             (KeyCode::Backspace, "backspace"),
             (KeyCode::Delete, "delete_char"),
+        ] {
+            map.bind(code, KeyModifiers::NONE, name)
+                .expect("default action must exist");
+        }
+        map
+    }
+
+    pub fn command_mode() -> Self {
+        let mut map = Self::empty();
+        for (code, name) in [
+            (KeyCode::Enter, "command_accept"),
+            (KeyCode::Esc, "command_cancel"),
+            (KeyCode::Backspace, "command_backspace"),
         ] {
             map.bind(code, KeyModifiers::NONE, name)
                 .expect("default action must exist");

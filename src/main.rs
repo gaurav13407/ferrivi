@@ -499,12 +499,12 @@ impl Editor {
     fn handle_command_mode(&mut self) -> Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
-                match key.code {
-                    KeyCode::Char(c) => self.command_buffer.push(c),
-                    KeyCode::Backspace => {
+                match self.input_handler.process_command_line_key(key) {
+                    KeyAction::CommandInput(text) => self.command_buffer.push_str(&text),
+                    KeyAction::CommandBackspace => {
                         self.command_buffer.pop();
                     }
-                    KeyCode::Enter => {
+                    KeyAction::CommandAccept => {
                         let previous = self.windows.active_window().unwrap().buffer.clone();
                         if self.command_buffer.starts_with('/')
                             || self.command_buffer.starts_with('?')
@@ -518,7 +518,7 @@ impl Editor {
                         self.mode = EditorMode::Normal;
                         self.sync_views(previous);
                     }
-                    KeyCode::Esc => {
+                    KeyAction::CommandCancel => {
                         self.command_buffer.clear();
                         self.mode = EditorMode::Normal;
                     }

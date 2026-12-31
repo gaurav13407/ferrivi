@@ -107,6 +107,9 @@ pub enum KeyAction {
     SaveQuit,
     /// Enter command mode.
     EnterCommand,
+    CommandAccept,
+    CommandCancel,
+    CommandBackspace,
     /// Command input (for command line).
     CommandInput(String),
     /// Enter visual mode (v).
@@ -145,6 +148,7 @@ pub struct InputHandler {
     keymap: Keymap,
     insert_keymap: Keymap,
     visual_keymap: Keymap,
+    command_keymap: Keymap,
     /// Buffer for command line input.
     command_buffer: String,
     /// Whether we're in command mode.
@@ -161,6 +165,7 @@ impl InputHandler {
             keymap: Keymap::default(),
             insert_keymap: Keymap::insert_mode(),
             visual_keymap: Keymap::visual_mode(),
+            command_keymap: Keymap::command_mode(),
             command_buffer: String::new(),
             in_command: false,
             last_key: None,
@@ -277,6 +282,21 @@ impl InputHandler {
         action
     }
 
+    /// Resolve command-line editing keys.
+    pub fn process_command_line_key(&self, key: KeyEvent) -> KeyAction {
+        self.command_keymap
+            .resolve(key)
+            .unwrap_or_else(|| match key.code {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    KeyAction::CommandInput(c.to_string())
+                }
+                _ => KeyAction::None,
+            })
+    }
+
     /// Check if currently in command mode.
     pub fn in_command_mode(&self) -> bool {
         self.in_command
@@ -323,6 +343,22 @@ mod tests {
             handler.process_insert_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE)),
             KeyAction::InsertChar('é')
         );
+    }
+
+    #[test]
+    fn command_line_resolves_editing_and_text() {
+        let handler = InputHandler::new();
+        for (code, action) in [
+            (KeyCode::Enter, KeyAction::CommandAccept),
+            (KeyCode::Esc, KeyAction::CommandCancel),
+            (KeyCode::Backspace, KeyAction::CommandBackspace),
+            (KeyCode::Char('é'), KeyAction::CommandInput("é".into())),
+        ] {
+            assert_eq!(
+                handler.process_command_line_key(KeyEvent::new(code, KeyModifiers::NONE)),
+                action
+            );
+        }
     }
 
     #[test]
