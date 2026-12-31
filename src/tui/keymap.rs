@@ -69,12 +69,14 @@ pub fn named_actions() -> Vec<NamedAction> {
 #[derive(Debug)]
 pub struct Keymap {
     bindings: HashMap<(KeyCode, KeyModifiers), KeyAction>,
+    sequences: HashMap<[(KeyCode, KeyModifiers); 2], KeyAction>,
 }
 
 impl Default for Keymap {
     fn default() -> Self {
         let mut map = Self {
             bindings: HashMap::new(),
+            sequences: HashMap::new(),
         };
         use KeyCode::Char as C;
         use KeyModifiers as M;
@@ -115,6 +117,15 @@ impl Default for Keymap {
             map.bind(key, modifiers, name)
                 .expect("default action must exist");
         }
+        for (code, action) in [
+            (C('d'), KeyAction::OperatorLine(OperatorKind::Delete)),
+            (C('c'), KeyAction::OperatorLine(OperatorKind::Change)),
+            (C('y'), KeyAction::OperatorLine(OperatorKind::Yank)),
+            (C('g'), KeyAction::Move(MotionKind::FirstLine)),
+        ] {
+            map.sequences
+                .insert([(code, M::NONE), (code, M::NONE)], action);
+        }
         map
     }
 }
@@ -123,6 +134,7 @@ impl Keymap {
     pub fn empty() -> Self {
         Self {
             bindings: HashMap::new(),
+            sequences: HashMap::new(),
         }
     }
 
@@ -155,6 +167,8 @@ impl Keymap {
 
     pub fn visual_mode() -> Self {
         let mut map = Self::default();
+        map.sequences
+            .retain(|_, action| matches!(action, KeyAction::Move(_)));
         map.bindings
             .retain(|_, action| matches!(action, KeyAction::Move(_) | KeyAction::Operator(_)));
         for (code, modifiers) in [
@@ -181,6 +195,13 @@ impl Keymap {
             .ok_or_else(|| format!("Unknown action: {name}"))?;
         self.bindings.insert((code, modifiers), action.action);
         Ok(())
+    }
+
+    /// Resolve a two-key binding after the first key has been read.
+    pub fn resolve_pair(&self, first: KeyCode, second: KeyEvent) -> Option<KeyAction> {
+        self.sequences
+            .get(&[(first, KeyModifiers::NONE), (second.code, second.modifiers)])
+            .cloned()
     }
 
     pub fn resolve(&self, key: KeyEvent) -> Option<KeyAction> {

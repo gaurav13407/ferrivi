@@ -25,3 +25,4 @@ Extend milestone 2 with insertion variants and keymap support across modes, then
 - Implemented i/a/I/A/o/O placement through named actions. Tests cover Unicode columns, opening lines and unterminated buffers. Automatic indentation and grouped insert undo remain unfinished.
 - Insert and visual keys now resolve through independent named keymaps. Text entry retains Unicode character fallback. Rebinding tests pass. Command-line bindings and prefix handling remain unfinished.
 - Command-line editing keys now use a named keymap with tests. Configuration loading remains pending until milestone 3.
+- Default two-key bindings for gg, dd, cc and yy now live in the keymap. General configurable sequences and conflict handling remain pending.

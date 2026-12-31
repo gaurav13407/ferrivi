@@ -190,31 +190,12 @@ impl InputHandler {
             return self.process_command_key(key);
         }
 
-        let action = match (key.code, key.modifiers) {
-            (KeyCode::Char('d'), KeyModifiers::NONE)
-                if self.last_key == Some(KeyCode::Char('d')) =>
-            {
-                KeyAction::OperatorLine(OperatorKind::Delete)
-            }
-            (KeyCode::Char('c'), KeyModifiers::NONE)
-                if self.last_key == Some(KeyCode::Char('c')) =>
-            {
-                KeyAction::OperatorLine(OperatorKind::Change)
-            }
-            (KeyCode::Char('y'), KeyModifiers::NONE)
-                if self.last_key == Some(KeyCode::Char('y')) =>
-            {
-                KeyAction::OperatorLine(OperatorKind::Yank)
-            }
-            (KeyCode::Char('g'), KeyModifiers::NONE)
-                if self.last_key == Some(KeyCode::Char('g')) =>
-            {
-                KeyAction::Move(MotionKind::FirstLine)
-            }
-            _ => self.keymap.resolve(key).unwrap_or(KeyAction::None),
-        };
-        self.last_key = Some(key.code);
-        action
+        let pair = self
+            .last_key
+            .and_then(|first| self.keymap.resolve_pair(first, key));
+        self.last_key = if pair.is_some() { None } else { Some(key.code) };
+        pair.or_else(|| self.keymap.resolve(key))
+            .unwrap_or(KeyAction::None)
     }
 
     /// Process keys while in command mode.
@@ -272,14 +253,12 @@ impl InputHandler {
 
     /// Handle visual mode keys.
     pub fn process_visual_key(&mut self, key: KeyEvent) -> KeyAction {
-        let action = if key.code == KeyCode::Char('g') && self.last_key == Some(KeyCode::Char('g'))
-        {
-            KeyAction::Move(MotionKind::FirstLine)
-        } else {
-            self.visual_keymap.resolve(key).unwrap_or(KeyAction::None)
-        };
-        self.last_key = Some(key.code);
-        action
+        let pair = self
+            .last_key
+            .and_then(|first| self.visual_keymap.resolve_pair(first, key));
+        self.last_key = if pair.is_some() { None } else { Some(key.code) };
+        pair.or_else(|| self.visual_keymap.resolve(key))
+            .unwrap_or(KeyAction::None)
     }
 
     /// Resolve command-line editing keys.
@@ -342,6 +321,34 @@ mod tests {
         assert_eq!(
             handler.process_insert_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE)),
             KeyAction::InsertChar('é')
+        );
+    }
+
+    #[test]
+    fn repeated_operators_and_first_line_resolve_as_pairs() {
+        let mut handler = InputHandler::new();
+        let buffer = Buffer::new();
+        let cursor = Cursor::origin();
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(
+            handler.process_key(key('d'), &buffer, &cursor),
+            KeyAction::Operator(OperatorKind::Delete)
+        );
+        assert_eq!(
+            handler.process_key(key('d'), &buffer, &cursor),
+            KeyAction::OperatorLine(OperatorKind::Delete)
+        );
+        assert_eq!(
+            handler.process_key(key('d'), &buffer, &cursor),
+            KeyAction::Operator(OperatorKind::Delete)
+        );
+        assert_eq!(
+            handler.process_key(key('g'), &buffer, &cursor),
+            KeyAction::None
+        );
+        assert_eq!(
+            handler.process_key(key('g'), &buffer, &cursor),
+            KeyAction::Move(MotionKind::FirstLine)
         );
     }
 
