@@ -1,0 +1,15 @@
+# Project-local overrides. Defaults remain active for keys not listed here.
+# Use space-separated strokes for normal and visual sequences.
+[keys.normal]
+"space w" = "save"
+"space q" = "quit"
+
+[keys.insert]
+# "ctrl-s" = "exit_insert"
+
+[keys.visual]
+
+[keys.command]
+
+# Window keys are read after the normal-mode "window" action (Ctrl-w by default).
+[keys.window]

@@ -23,17 +23,14 @@ pub struct Window {
     pub id: usize,
 }
 
-static mut WINDOW_ID_COUNTER: usize = 0;
+static WINDOW_ID_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[allow(dead_code)]
 impl Window {
     /// Create a new window viewing a buffer.
     pub fn new(buffer: Rc<Buffer>, height: usize, width: usize, position: (usize, usize)) -> Self {
         let cursor = buffer.cursor();
-        let id = unsafe {
-            WINDOW_ID_COUNTER += 1;
-            WINDOW_ID_COUNTER
-        };
+        let id = WINDOW_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         Self {
             buffer,
             cursor,

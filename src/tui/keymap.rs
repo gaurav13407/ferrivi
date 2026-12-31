@@ -59,6 +59,16 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("command_accept", CommandAccept),
         ("command_cancel", CommandCancel),
         ("command_backspace", CommandBackspace),
+        ("window", WindowPrefix),
+        ("window_next", WindowNext),
+        ("window_left", WindowLeft),
+        ("window_right", WindowRight),
+        ("window_up", WindowUp),
+        ("window_down", WindowDown),
+        ("window_split", WindowSplit),
+        ("window_vsplit", WindowVsplit),
+        ("window_close", WindowClose),
+        ("window_only", WindowOnly),
     ]
     .into_iter()
     .map(|(name, action)| NamedAction { name, action })
@@ -66,10 +76,10 @@ pub fn named_actions() -> Vec<NamedAction> {
 }
 
 /// A keymap for one mode. Prefix handling remains in the input parser.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Keymap {
     bindings: HashMap<(KeyCode, KeyModifiers), KeyAction>,
-    sequences: HashMap<[(KeyCode, KeyModifiers); 2], KeyAction>,
+    sequences: HashMap<Vec<(KeyCode, KeyModifiers)>, KeyAction>,
 }
 
 impl Default for Keymap {
@@ -109,6 +119,7 @@ impl Default for Keymap {
             (C('P'), M::SHIFT, "paste_before"),
             (C('u'), M::NONE, "undo"),
             (C('r'), M::CONTROL, "redo"),
+            (C('w'), M::CONTROL, "window"),
             (C('/'), M::NONE, "search_forward"),
             (C('?'), M::NONE, "search_backward"),
             (C('n'), M::NONE, "search_next"),
@@ -124,7 +135,7 @@ impl Default for Keymap {
             (C('g'), KeyAction::Move(MotionKind::FirstLine)),
         ] {
             map.sequences
-                .insert([(code, M::NONE), (code, M::NONE)], action);
+                .insert(vec![(code, M::NONE), (code, M::NONE)], action);
         }
         map
     }
@@ -147,6 +158,26 @@ impl Keymap {
             (KeyCode::Delete, "delete_char"),
         ] {
             map.bind(code, KeyModifiers::NONE, name)
+                .expect("default action must exist");
+        }
+        map
+    }
+
+    pub fn window_mode() -> Self {
+        let mut map = Self::empty();
+        for (key, name) in [
+            ('w', "window_next"),
+            ('h', "window_left"),
+            ('l', "window_right"),
+            ('k', "window_up"),
+            ('j', "window_down"),
+            ('s', "window_split"),
+            ('v', "window_vsplit"),
+            ('q', "window_close"),
+            ('c', "window_close"),
+            ('o', "window_only"),
+        ] {
+            map.bind(KeyCode::Char(key), KeyModifiers::NONE, name)
                 .expect("default action must exist");
         }
         map
@@ -193,15 +224,88 @@ impl Keymap {
             .into_iter()
             .find(|action| action.name == name)
             .ok_or_else(|| format!("Unknown action: {name}"))?;
-        self.bindings.insert((code, modifiers), action.action);
+        let stroke = (code, modifiers);
+        if self.bindings.get(&stroke) != Some(&action.action) {
+            self.sequences
+                .retain(|keys, _| keys.first() != Some(&stroke));
+        }
+        self.bindings.insert(stroke, action.action);
         Ok(())
     }
 
-    /// Resolve a two-key binding after the first key has been read.
-    pub fn resolve_pair(&self, first: KeyCode, second: KeyEvent) -> Option<KeyAction> {
+    /// Add a sequence with no ambiguous prefix. Operator prefixes are supported
+    /// for the built-in doubled operators.
+    pub fn bind_sequence(
+        &mut self,
+        keys: Vec<(KeyCode, KeyModifiers)>,
+        name: &str,
+    ) -> Result<(), String> {
+        if keys.is_empty() {
+            return Err("Empty key sequence".into());
+        }
+        if keys.len() == 1 {
+            if !self.bindings.contains_key(&keys[0])
+                && self
+                    .sequences
+                    .keys()
+                    .any(|sequence| sequence.first() == Some(&keys[0]))
+            {
+                return Err("Key conflicts with an existing sequence".into());
+            }
+            return self.bind(keys[0].0, keys[0].1, name);
+        }
+        if self.bindings.contains_key(&keys[0])
+            || self.sequences.keys().any(|existing| {
+                existing != &keys && (existing.starts_with(&keys) || keys.starts_with(existing))
+            })
+        {
+            return Err("Conflicting key sequence".into());
+        }
+        let action = named_actions()
+            .into_iter()
+            .find(|action| action.name == name)
+            .ok_or_else(|| format!("Unknown action: {name}"))?;
+        self.sequences.insert(keys, action.action);
+        Ok(())
+    }
+
+    pub fn resolve_sequence(&self, keys: &[(KeyCode, KeyModifiers)]) -> Option<KeyAction> {
+        self.sequences.get(keys).cloned()
+    }
+
+    pub fn is_prefix(&self, keys: &[(KeyCode, KeyModifiers)]) -> bool {
         self.sequences
-            .get(&[(first, KeyModifiers::NONE), (second.code, second.modifiers)])
-            .cloned()
+            .keys()
+            .any(|sequence| sequence.len() > keys.len() && sequence.starts_with(keys))
+    }
+
+    pub fn descriptions(&self) -> Vec<String> {
+        let names = named_actions();
+        let describe = |keys: Vec<(KeyCode, KeyModifiers)>, action: &KeyAction| {
+            let keys = keys
+                .into_iter()
+                .map(format_key)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let name = names
+                .iter()
+                .find(|entry| &entry.action == action)
+                .map(|entry| entry.name.to_owned())
+                .unwrap_or_else(|| format!("{action:?}"));
+            format!("{keys} = {name}")
+        };
+        let mut lines: Vec<_> = self
+            .bindings
+            .iter()
+            .map(|(&key, action)| describe(vec![key], action))
+            .chain(
+                self.sequences
+                    .iter()
+                    .map(|(keys, action)| describe(keys.clone(), action)),
+            )
+            .collect();
+        lines.sort();
+        lines
     }
 
     pub fn resolve(&self, key: KeyEvent) -> Option<KeyAction> {
@@ -216,6 +320,23 @@ impl Keymap {
                     None
                 }
             })
+    }
+}
+
+pub fn format_key((code, modifiers): (KeyCode, KeyModifiers)) -> String {
+    let key = match code {
+        KeyCode::Char(' ') => "space".into(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::Esc => "esc".into(),
+        KeyCode::Enter => "enter".into(),
+        other => format!("{other:?}").to_lowercase(),
+    };
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        format!("ctrl-{key}")
+    } else if modifiers.contains(KeyModifiers::ALT) {
+        format!("alt-{key}")
+    } else {
+        key
     }
 }
 

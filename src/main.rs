@@ -51,6 +51,8 @@ struct Editor {
     input_handler: InputHandler,
     quit: bool,
     command_buffer: String,
+    message: Option<String>,
+    keymap_help: Option<(Vec<String>, usize)>,
     // Operator state
     pending_operator: Option<OperatorKind>,
     pending_count: Option<usize>,
@@ -123,7 +125,14 @@ impl Editor {
         };
 
         let renderer = Renderer::new()?;
-        let input_handler = InputHandler::new();
+        let mut input_handler = InputHandler::new();
+        let config_error = match tui::config::Keymaps::load(std::path::Path::new("keymaps.toml")) {
+            Ok(maps) => {
+                input_handler.replace_keymaps(maps);
+                None
+            }
+            Err(error) => Some(format!("Keymap error: {error}")),
+        };
 
         // Get terminal size for window layout
         let (width, height) = crossterm::terminal::size()?;
@@ -137,6 +146,8 @@ impl Editor {
             input_handler,
             quit: false,
             command_buffer: String::new(),
+            message: config_error,
+            keymap_help: None,
             pending_operator: None,
             pending_count: None,
             pending_text_object: None,
@@ -154,11 +165,27 @@ impl Editor {
     /// Run the main editor loop.
     fn run(&mut self) -> Result<()> {
         while !self.quit {
+            if let Some((lines, offset)) = &mut self.keymap_help {
+                let (_, height) = crossterm::terminal::size()?;
+                self.renderer
+                    .render_keymap_help(lines, *offset, height as usize)?;
+                if let Event::Key(key) = event::read()? {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('q') => self.keymap_help = None,
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            *offset = (*offset + 1).min(lines.len().saturating_sub(1))
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => *offset = offset.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
             // Render
             let command_display = if self.mode == EditorMode::Command {
                 Some(self.command_buffer.as_str())
             } else {
-                None
+                self.message.as_deref()
             };
 
             let mode = match self.mode {
@@ -201,6 +228,7 @@ impl Editor {
         // Poll for key events with a small timeout
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
+                self.message = None;
                 let previous = self.windows.active_window().unwrap().buffer.clone();
                 self.process_normal_key(key);
                 self.sync_views(previous);
@@ -212,14 +240,6 @@ impl Editor {
     fn process_normal_key(&mut self, key: KeyEvent) {
         if self.window_command_pending {
             self.handle_window_command(key);
-            return;
-        }
-        if key.code == KeyCode::Char('w')
-            && key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL)
-        {
-            self.window_command_pending = true;
             return;
         }
         if let KeyCode::Char(c @ '1'..='9') = key.code {
@@ -350,6 +370,7 @@ impl Editor {
                     KeyAction::OpenAbove => InsertPlacement::Above,
                     _ => InsertPlacement::AtCursor,
                 };
+                self.input_handler.clear_prefix();
                 self.undo.start_group();
                 let cursor = *self.active_cursor();
                 let (cursor, edit) = prepare_insert(self.active_buffer_mut(), cursor, placement);
@@ -363,6 +384,7 @@ impl Editor {
                 self.mode = EditorMode::Insert;
             }
             KeyAction::EnterCommand => {
+                self.input_handler.clear_prefix();
                 self.mode = EditorMode::Command;
                 self.command_buffer.clear();
             }
@@ -372,6 +394,7 @@ impl Editor {
                     KeyAction::EnterVisualLine => EditorMode::VisualLine,
                     _ => EditorMode::VisualBlock,
                 };
+                self.input_handler.clear_prefix();
                 self.visual_anchor = Some(*self.active_cursor());
             }
             KeyAction::ExitVisual => {
@@ -420,6 +443,7 @@ impl Editor {
                 }
                 self.set_cursor(cursor.position);
             }
+            KeyAction::WindowPrefix => self.window_command_pending = true,
             KeyAction::SearchForward => self.start_search(true),
             KeyAction::SearchBackward => self.start_search(false),
             KeyAction::SearchNext => self.search_next(),
@@ -441,6 +465,7 @@ impl Editor {
     fn handle_insert_mode(&mut self) -> Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
+                self.message = None;
                 let previous = self.windows.active_window().unwrap().buffer.clone();
                 let action = self.input_handler.process_insert_key(key);
                 self.execute_insert_action(action);
@@ -488,6 +513,12 @@ impl Editor {
                     let _ = self.active_buffer_mut().delete(start, end);
                     self.set_cursor(start);
                 }
+            }
+            KeyAction::Save => {
+                self.message = Some(match self.active_buffer_mut().save() {
+                    Ok(()) => "Saved".into(),
+                    Err(error) => format!("Save failed: {error}"),
+                });
             }
             KeyAction::ExitInsert => {
                 self.undo.end_group();
@@ -609,6 +640,16 @@ impl Editor {
 
     fn execute_command(&mut self, cmd: &str) {
         match cmd.trim() {
+            "keymaps" => self.keymap_help = Some((self.input_handler.keymap_descriptions(), 0)),
+            "reloadkeys" => {
+                match tui::config::Keymaps::load(std::path::Path::new("keymaps.toml")) {
+                    Ok(maps) => {
+                        self.input_handler.replace_keymaps(maps);
+                        self.message = Some("Keymaps reloaded".into());
+                    }
+                    Err(error) => self.message = Some(format!("Keymap error: {error}")),
+                }
+            }
             "w" | "write" => {
                 if let Err(e) = self.active_buffer_mut().save() {
                     eprintln!("Save failed: {e}");
@@ -696,55 +737,33 @@ impl Editor {
     }
     /// Handle window commands (Ctrl-w).
     fn handle_window_command(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('w') | KeyCode::Char('W') => {
-                // Ctrl-w w - cycle to next window
-                self.windows.next_window();
+        self.window_command_pending = false;
+        match self.input_handler.process_window_key(key) {
+            KeyAction::WindowNext => self.windows.next_window(),
+            KeyAction::WindowLeft => self.windows.move_focus(FocusDirection::Left),
+            KeyAction::WindowRight => self.windows.move_focus(FocusDirection::Right),
+            KeyAction::WindowUp => self.windows.move_focus(FocusDirection::Up),
+            KeyAction::WindowDown => self.windows.move_focus(FocusDirection::Down),
+            action @ (KeyAction::WindowSplit | KeyAction::WindowVsplit) => {
+                if let Ok((width, height)) = crossterm::terminal::size() {
+                    if matches!(action, KeyAction::WindowSplit) {
+                        self.windows
+                            .split_horizontal(height as usize, width as usize);
+                    } else {
+                        self.windows.split_vertical(height as usize, width as usize);
+                    }
+                }
             }
-            KeyCode::Char('h') | KeyCode::Char('H') => {
-                // Ctrl-w h - move focus left
-                self.windows.move_focus(FocusDirection::Left);
-            }
-            KeyCode::Char('j') | KeyCode::Char('J') => {
-                // Ctrl-w j - move focus down
-                self.windows.move_focus(FocusDirection::Down);
-            }
-            KeyCode::Char('k') | KeyCode::Char('K') => {
-                // Ctrl-w k - move focus up
-                self.windows.move_focus(FocusDirection::Up);
-            }
-            KeyCode::Char('l') | KeyCode::Char('L') => {
-                // Ctrl-w l - move focus right
-                self.windows.move_focus(FocusDirection::Right);
-            }
-            KeyCode::Char('s') | KeyCode::Char('S') => {
-                // Ctrl-w s - split horizontally
-                let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-                self.windows
-                    .split_horizontal(height as usize, width as usize);
-            }
-            KeyCode::Char('v') | KeyCode::Char('V') => {
-                // Ctrl-w v - split vertically
-                let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-                self.windows.split_vertical(height as usize, width as usize);
-            }
-            KeyCode::Char('q') | KeyCode::Char('Q') => {
-                // Ctrl-w q - close window
+            KeyAction::WindowClose => {
                 self.windows.close_active();
             }
-            KeyCode::Char('c') | KeyCode::Char('C') => {
-                // Ctrl-w c - close window (same as q)
-                self.windows.close_active();
-            }
-            KeyCode::Char('o') | KeyCode::Char('O') => {
-                // Ctrl-w o - close other windows (only keep current)
+            KeyAction::WindowOnly => {
                 while self.windows.windows().len() > 1 {
                     self.windows.close_active();
                 }
             }
             _ => {}
         }
-        self.window_command_pending = false;
     }
 }
 

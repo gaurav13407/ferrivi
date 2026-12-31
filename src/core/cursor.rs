@@ -3,6 +3,20 @@
 use crate::core::position::Position;
 use ropey::Rope;
 
+/// Number of editable characters before a Unix or Windows line ending.
+pub fn line_content_len(line: ropey::RopeSlice<'_>) -> usize {
+    let len = line.len_chars();
+    if len > 0 && line.char(len - 1) == '\n' {
+        if len > 1 && line.char(len - 2) == '\r' {
+            len - 2
+        } else {
+            len - 1
+        }
+    } else {
+        len
+    }
+}
+
 /// Cursor representing a position in the buffer.
 /// Maintains both logical (row, col) and byte offset for efficient operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,18 +44,7 @@ impl Cursor {
     pub fn from_position(rope: &Rope, position: Position) -> Self {
         let line_idx = position.row.min(rope.len_lines().saturating_sub(1));
         let line = rope.line(line_idx);
-        // len_chars() includes newline, so max valid col is len_chars() - 1 for lines with newline
-        let line_len = line.len_chars();
-        let max_col = if line_len > 0 {
-            let last_char = line.char(line_len - 1);
-            if last_char == '\n' {
-                line_len - 1
-            } else {
-                line_len
-            }
-        } else {
-            line_len
-        };
+        let max_col = line_content_len(line);
         let col = position.col.min(max_col);
         let offset = rope.line_to_char(line_idx) + col;
         Self::new(Position::new(line_idx, col), offset)
@@ -95,6 +98,16 @@ mod tests {
 
     fn make_rope(text: &str) -> Rope {
         Rope::from_str(text)
+    }
+
+    #[test]
+    fn windows_line_endings_are_not_cursor_columns() {
+        let rope = Rope::from_str("one\r\ntwo\r\n");
+        assert_eq!(
+            Cursor::from_position(&rope, Position::new(0, 99)).position,
+            Position::new(0, 3)
+        );
+        assert_eq!(Cursor::from_position(&rope, Position::new(1, 0)).offset, 5);
     }
 
     #[test]

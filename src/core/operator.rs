@@ -198,6 +198,7 @@ mod tests {
         buffer.set_cursor(cursor.position);
 
         let end_cursor = WordForward.apply(&buffer, &cursor);
+        assert_eq!(end_cursor.position, Position::new(0, 6));
         Delete.apply(&mut buffer, &cursor, &WordForward);
 
         // Should delete "hello "

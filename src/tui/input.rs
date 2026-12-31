@@ -1,6 +1,6 @@
 //! Input handling for key events.
 
-use super::keymap::Keymap;
+use super::{config::Keymaps, keymap::Keymap};
 use crate::core::motion::{
     AroundQuote, AroundWord, Down, EndOfLine, FirstLine, FirstNonWhitespace, InnerQuote, InnerWord,
     LastLine, Left, Motion, Right, StartOfLine, Up, WordBackward, WordEnd, WordForward,
@@ -138,6 +138,16 @@ pub enum KeyAction {
     SearchPrev,
     /// Clear search highlight.
     SearchClear,
+    WindowPrefix,
+    WindowNext,
+    WindowLeft,
+    WindowRight,
+    WindowUp,
+    WindowDown,
+    WindowSplit,
+    WindowVsplit,
+    WindowClose,
+    WindowOnly,
     /// No action.
     None,
 }
@@ -149,12 +159,13 @@ pub struct InputHandler {
     insert_keymap: Keymap,
     visual_keymap: Keymap,
     command_keymap: Keymap,
+    window_keymap: Keymap,
     /// Buffer for command line input.
     command_buffer: String,
     /// Whether we're in command mode.
     in_command: bool,
     /// Last key pressed (for double-tap detection).
-    last_key: Option<KeyCode>,
+    pending_keys: Vec<(KeyCode, KeyModifiers)>,
 }
 
 #[allow(dead_code)]
@@ -166,18 +177,17 @@ impl InputHandler {
             insert_keymap: Keymap::insert_mode(),
             visual_keymap: Keymap::visual_mode(),
             command_keymap: Keymap::command_mode(),
+            window_keymap: Keymap::window_mode(),
             command_buffer: String::new(),
             in_command: false,
-            last_key: None,
+            pending_keys: Vec::new(),
         }
     }
 
     /// Process the next key event.
     pub fn next_action(&mut self, buffer: &Buffer, cursor: &Cursor) -> KeyAction {
         if let Ok(Event::Key(key)) = event::read() {
-            let action = self.process_key(key, buffer, cursor);
-            self.last_key = Some(key.code);
-            action
+            self.process_key(key, buffer, cursor)
         } else {
             KeyAction::None
         }
@@ -190,12 +200,7 @@ impl InputHandler {
             return self.process_command_key(key);
         }
 
-        let pair = self
-            .last_key
-            .and_then(|first| self.keymap.resolve_pair(first, key));
-        self.last_key = if pair.is_some() { None } else { Some(key.code) };
-        pair.or_else(|| self.keymap.resolve(key))
-            .unwrap_or(KeyAction::None)
+        Self::resolve_keys(&self.keymap, &mut self.pending_keys, key)
     }
 
     /// Process keys while in command mode.
@@ -253,12 +258,63 @@ impl InputHandler {
 
     /// Handle visual mode keys.
     pub fn process_visual_key(&mut self, key: KeyEvent) -> KeyAction {
-        let pair = self
-            .last_key
-            .and_then(|first| self.visual_keymap.resolve_pair(first, key));
-        self.last_key = if pair.is_some() { None } else { Some(key.code) };
-        pair.or_else(|| self.visual_keymap.resolve(key))
-            .unwrap_or(KeyAction::None)
+        Self::resolve_keys(&self.visual_keymap, &mut self.pending_keys, key)
+    }
+
+    fn resolve_keys(
+        map: &Keymap,
+        pending: &mut Vec<(KeyCode, KeyModifiers)>,
+        key: KeyEvent,
+    ) -> KeyAction {
+        let stroke = (key.code, key.modifiers);
+        if !pending.is_empty() {
+            pending.push(stroke);
+            if let Some(action) = map.resolve_sequence(pending) {
+                pending.clear();
+                return action;
+            }
+            if map.is_prefix(pending) {
+                return KeyAction::None;
+            }
+            pending.clear();
+        }
+        let single = map.resolve(key).unwrap_or(KeyAction::None);
+        if map.is_prefix(&[stroke]) {
+            pending.push(stroke);
+            // Operators begin immediately so their motion can follow.
+            if !matches!(single, KeyAction::Operator(_)) {
+                return KeyAction::None;
+            }
+        }
+        single
+    }
+
+    pub fn replace_keymaps(&mut self, maps: Keymaps) {
+        self.keymap = maps.normal;
+        self.insert_keymap = maps.insert;
+        self.visual_keymap = maps.visual;
+        self.command_keymap = maps.command;
+        self.window_keymap = maps.window;
+        self.pending_keys.clear();
+    }
+
+    pub fn clear_prefix(&mut self) {
+        self.pending_keys.clear();
+    }
+
+    pub fn keymap_descriptions(&self) -> Vec<String> {
+        Keymaps {
+            normal: self.keymap.clone(),
+            insert: self.insert_keymap.clone(),
+            visual: self.visual_keymap.clone(),
+            command: self.command_keymap.clone(),
+            window: self.window_keymap.clone(),
+        }
+        .descriptions()
+    }
+
+    pub fn process_window_key(&self, key: KeyEvent) -> KeyAction {
+        self.window_keymap.resolve(key).unwrap_or(KeyAction::None)
     }
 
     /// Resolve command-line editing keys.
@@ -366,6 +422,33 @@ mod tests {
                 action
             );
         }
+    }
+
+    #[test]
+    fn configured_multi_key_sequences_execute_and_reset() {
+        let mut handler = InputHandler::new();
+        handler.replace_keymaps(
+            Keymaps::parse(
+                r#"[keys.normal]
+"space w" = "save""#,
+            )
+            .unwrap(),
+        );
+        let buffer = Buffer::new();
+        let cursor = Cursor::origin();
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(
+            handler.process_key(key(' '), &buffer, &cursor),
+            KeyAction::None
+        );
+        assert_eq!(
+            handler.process_key(key('w'), &buffer, &cursor),
+            KeyAction::Save
+        );
+        assert_eq!(
+            handler.process_key(key('h'), &buffer, &cursor),
+            KeyAction::Move(MotionKind::Left)
+        );
     }
 
     #[test]

@@ -45,18 +45,7 @@ impl Motion for Right {
 
 /// Helper to get max valid column for a line (excluding newline).
 fn max_col_for_line(rope: &Rope, line_idx: usize) -> usize {
-    let line = rope.line(line_idx);
-    let line_len = line.len_chars();
-    if line_len > 0 {
-        let last_char = line.char(line_len - 1);
-        if last_char == '\n' {
-            line_len - 1
-        } else {
-            line_len
-        }
-    } else {
-        line_len
-    }
+    crate::core::cursor::line_content_len(rope.line(line_idx))
 }
 
 /// Motion: move up by one line.

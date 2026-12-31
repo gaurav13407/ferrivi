@@ -347,6 +347,37 @@ impl Renderer {
         Ok(())
     }
 
+    /// Display the scrollable keymap listing.
+    pub fn render_keymap_help(
+        &mut self,
+        lines: &[String],
+        offset: usize,
+        height: usize,
+    ) -> io::Result<()> {
+        let (width, _) = terminal::size()?;
+        queue!(
+            self.stdout,
+            Clear(ClearType::All),
+            cursor::Hide,
+            cursor::MoveTo(0, 0),
+            Print("Keymaps  j/k scroll  q close")
+        )?;
+        for (row, line) in lines
+            .iter()
+            .skip(offset)
+            .take(height.saturating_sub(1))
+            .enumerate()
+        {
+            let line: String = line.chars().take(width as usize).collect();
+            queue!(
+                self.stdout,
+                cursor::MoveTo(0, (row + 1) as u16),
+                Print(line)
+            )?;
+        }
+        self.stdout.flush()
+    }
+
     /// Render multiple windows.
     pub fn render_windows(
         &mut self,
@@ -627,7 +658,6 @@ fn buffer_visual_col(cursor: &Cursor, line_num_width: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::Buffer;
 
     #[test]
     #[ignore] // Requires a real terminal

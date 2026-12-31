@@ -6,19 +6,24 @@
 - Git history contains tracked build artifacts. They have been removed from the current index. A pattern scan found no common credential formats in reachable objects. This is not a guarantee that history contains no secrets.
 
 ## Milestones
-- [x] 1. Open, move, insert, save: core buffer and terminal loop exist.
-- [ ] 2. Normal, insert, command modes: named normal-mode actions and default bindings now use a keymap with tested rebinding. Multi-key prefixes, other modes and insertion variants remain incomplete.
-- [ ] 3. Operators, motions, text objects, counts: basic implementations and unit tests exist. Count handling, motion semantics and config loading remain incomplete.
-- [ ] 4. Undo/redo, search, registers, splits: core implementations exist. Editor integration, undo grouping, search invalidation and split layout need further verification.
+- [x] 1. Open, move, insert, save.
+- [x] 2. Modes and keymaps checkpoint. Named bindings for normal, insert, visual, command and window actions; project-local overrides, sequence validation, listing and reload. Awaiting independent review and user commit/push.
+- [ ] 3. Operators, motions, text objects, counts. Counted line operators remain broken, including 2dd. Motion semantics, text objects and count composition need further tests against Neovim.
+- [ ] 4. Undo/redo, search, registers, splits. Basic implementations exist; search invalidation, register semantics and mixed split layouts need verification.
 - [ ] 5. Tree-sitter highlighting.
 - [ ] 6. LSP startup, document synchronization, diagnostics.
 - [ ] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion.
 - [ ] 8. Definition, hover, rename and fuzzy file finder.
 - [ ] 9. Additional Neovim basics.
-- [ ] 10. Lua API and plugin manager.
+- [ ] 10. Lua API and VS Code-like plugin manager.
 
-## Next
-Extend milestone 2 with insertion variants and keymap support across modes, then continue in milestone order. Compare supported behavior with headless Neovim where available.
+## Next checkpoint
+
+After independent testing and the user's authorized commit and push, begin milestone 3 with counted operators. Cover 2dd, multiplied operator/motion counts and count cancellation. Compare behavior with headless Neovim.
+
+## Plugin installer plan
+
+Implement the manager in Rust with a project-local fixture source for tests. Provide list, install, update and remove commands through :Plugins, with progress and errors delivered without blocking input. Pin sources to explicit revisions, show the source and request approval before first installation. Keep installed files in the editor's data directory. Store plugin metadata and declared keybindings in the configuration, and add installed plugin bindings to the keymaps file using a validated, atomic update. Detect conflicts before activation and preserve user bindings. Test installation, failure, update, removal and keymap registration against local fixtures without downloading or executing third-party plugins. Lua integration remains a separate milestone item.
 
 ## Feature log
 - Normal-mode named actions and keymap added. Input resolves defaults through the map; tests cover rebinding and shifted punctuation.
@@ -32,8 +37,17 @@ Extend milestone 2 with insertion variants and keymap support across modes, then
 - [x] Fix middle-line undo and group insert sessions, with Unicode coverage.
 - [x] Render the viewport around the active cursor and test far-line navigation.
 - [ ] Implement counted line operators, including the reported 2dd case.
-- [ ] Complete configurable mode keymaps, listing and reload commands.
+- [x] Complete configurable mode keymaps, listing and reload commands.
 - [ ] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
 
 Manual observations and their limitations are recorded in [TESTING.md](TESTING.md).
 - [x] Fix linewise yank/put adding an extra blank line. Put now normalizes line endings and records undo; regression covers V j y P content.
+
+## Milestone 2 verification
+- [x] Project-local keymaps.toml overrides and named actions.
+- [x] Sequence resolution, prefix conflict errors and line-numbered diagnostics.
+- [x] :keymaps listing and :reloadkeys with atomic fallback.
+- [x] macOS arm64 offline checks and PTY save smoke test.
+- [x] Three-platform CI matrix configured.
+- [ ] Windows and Linux CI results await a remote run.
+- [ ] Plugin keymap registration belongs to milestone 10.

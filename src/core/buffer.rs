@@ -105,7 +105,7 @@ impl Buffer {
                 self.rope
                     .line(idx)
                     .to_string()
-                    .trim_end_matches('\n')
+                    .trim_end_matches(['\r', '\n'])
                     .to_string(),
             )
         } else {
@@ -361,13 +361,20 @@ impl Default for Buffer {
 mod tests {
     use super::*;
     use std::io::Write;
-    use tempfile::NamedTempFile;
 
-    fn make_temp_file(content: &str) -> NamedTempFile {
-        let mut file = NamedTempFile::new_in(".").unwrap();
+    fn make_temp_file(content: &str) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new_in(".").unwrap();
         file.write_all(content.as_bytes()).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn windows_line_endings_are_hidden_but_preserved() {
+        let mut buffer = Buffer::new();
+        buffer.insert("one\r\ntwo\r\n");
+        assert_eq!(buffer.line(0).as_deref(), Some("one"));
+        assert_eq!(buffer.text(), "one\r\ntwo\r\n");
     }
 
     #[test]
@@ -483,9 +490,8 @@ mod tests {
 
     #[test]
     fn test_buffer_save() {
-        let mut file = NamedTempFile::new_in(".").unwrap();
-        let path = file.path().to_path_buf();
-        drop(file);
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let path = dir.path().join("saved.txt");
 
         let mut buffer = Buffer::new();
         buffer.insert("saved content");
@@ -501,9 +507,9 @@ mod tests {
         let mut buffer = Buffer::open("Cargo.toml").unwrap(); // exists
         let original_path = buffer.file_path().unwrap().to_path_buf();
 
-        let mut file = NamedTempFile::new_in(".").unwrap();
-        let new_path = file.path().to_path_buf();
-        drop(file);
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let new_path = dir.path().join("saved.txt");
+        assert_ne!(original_path, new_path);
 
         buffer.save_as(&new_path).unwrap();
         assert_eq!(buffer.file_path(), Some(new_path.as_path()));
