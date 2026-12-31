@@ -1,6 +1,7 @@
 //! Terminal UI: rendering and input handling.
 
 pub mod input;
+pub mod keymap;
 pub mod renderer;
 
 #[allow(unused_imports)]

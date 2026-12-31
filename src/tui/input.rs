@@ -1,5 +1,6 @@
 //! Input handling for key events.
 
+use super::keymap::Keymap;
 use crate::core::motion::{
     AroundQuote, AroundWord, Down, EndOfLine, FirstLine, FirstNonWhitespace, InnerQuote, InnerWord,
     LastLine, Left, Motion, Right, StartOfLine, Up, WordBackward, WordEnd, WordForward,
@@ -131,6 +132,7 @@ pub enum KeyAction {
 /// Input handler processes key events into actions.
 #[allow(dead_code)]
 pub struct InputHandler {
+    keymap: Keymap,
     /// Buffer for command line input.
     command_buffer: String,
     /// Whether we're in command mode.
@@ -144,6 +146,7 @@ impl InputHandler {
     /// Create a new input handler.
     pub fn new() -> Self {
         Self {
+            keymap: Keymap::default(),
             command_buffer: String::new(),
             in_command: false,
             last_key: None,
@@ -168,88 +171,31 @@ impl InputHandler {
             return self.process_command_key(key);
         }
 
-        match (key.code, key.modifiers) {
-            // Operator keys (d, c, y) - check for double-tap first
-            (KeyCode::Char('d'), KeyModifiers::NONE) => {
-                if self.last_key == Some(KeyCode::Char('d')) {
-                    KeyAction::OperatorLine(OperatorKind::Delete)
-                } else {
-                    KeyAction::Operator(OperatorKind::Delete)
-                }
+        let action = match (key.code, key.modifiers) {
+            (KeyCode::Char('d'), KeyModifiers::NONE)
+                if self.last_key == Some(KeyCode::Char('d')) =>
+            {
+                KeyAction::OperatorLine(OperatorKind::Delete)
             }
-            (KeyCode::Char('c'), KeyModifiers::NONE) => {
-                if self.last_key == Some(KeyCode::Char('c')) {
-                    KeyAction::OperatorLine(OperatorKind::Change)
-                } else {
-                    KeyAction::Operator(OperatorKind::Change)
-                }
+            (KeyCode::Char('c'), KeyModifiers::NONE)
+                if self.last_key == Some(KeyCode::Char('c')) =>
+            {
+                KeyAction::OperatorLine(OperatorKind::Change)
             }
-            (KeyCode::Char('y'), KeyModifiers::NONE) => {
-                if self.last_key == Some(KeyCode::Char('y')) {
-                    KeyAction::OperatorLine(OperatorKind::Yank)
-                } else {
-                    KeyAction::Operator(OperatorKind::Yank)
-                }
+            (KeyCode::Char('y'), KeyModifiers::NONE)
+                if self.last_key == Some(KeyCode::Char('y')) =>
+            {
+                KeyAction::OperatorLine(OperatorKind::Yank)
             }
-
-            // Movement keys (normal mode)
-            (KeyCode::Char('h'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Left),
-            (KeyCode::Char('l'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Right),
-            (KeyCode::Char('j'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Down),
-            (KeyCode::Char('k'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Up),
-            (KeyCode::Char('w'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordForward),
-            (KeyCode::Char('b'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordBackward),
-            (KeyCode::Char('e'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordEnd),
-            (KeyCode::Char('0'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::StartOfLine),
-            (KeyCode::Char('^'), KeyModifiers::NONE) => {
-                KeyAction::Move(MotionKind::FirstNonWhitespace)
+            (KeyCode::Char('g'), KeyModifiers::NONE)
+                if self.last_key == Some(KeyCode::Char('g')) =>
+            {
+                KeyAction::Move(MotionKind::FirstLine)
             }
-            (KeyCode::Char('$'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::EndOfLine),
-            (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                if self.last_key == Some(KeyCode::Char('g')) {
-                    KeyAction::Move(MotionKind::FirstLine)
-                } else {
-                    KeyAction::None // Wait for next key
-                }
-            }
-            (KeyCode::Char('G'), KeyModifiers::SHIFT) => KeyAction::Move(MotionKind::LastLine),
-
-            // Enter insert mode
-            (KeyCode::Char('i'), KeyModifiers::NONE) => KeyAction::EnterInsert,
-            (KeyCode::Char('a'), KeyModifiers::NONE) => KeyAction::EnterInsert, // simplified
-            (KeyCode::Char('I'), KeyModifiers::SHIFT) => KeyAction::EnterInsert,
-            (KeyCode::Char('A'), KeyModifiers::SHIFT) => KeyAction::EnterInsert,
-            (KeyCode::Char('o'), KeyModifiers::NONE) => KeyAction::EnterInsert,
-            (KeyCode::Char('O'), KeyModifiers::SHIFT) => KeyAction::EnterInsert,
-
-            // Visual mode
-            (KeyCode::Char('v'), KeyModifiers::NONE) => KeyAction::EnterVisual,
-            (KeyCode::Char('V'), KeyModifiers::SHIFT) => KeyAction::EnterVisualLine,
-            (KeyCode::Char('v'), KeyModifiers::CONTROL) => KeyAction::EnterVisualBlock,
-
-            // Paste
-            (KeyCode::Char('p'), KeyModifiers::NONE) => KeyAction::PasteAfter,
-            (KeyCode::Char('P'), KeyModifiers::SHIFT) => KeyAction::PasteBefore,
-
-            // Undo/Redo
-            (KeyCode::Char('u'), KeyModifiers::NONE) => KeyAction::Undo,
-            (KeyCode::Char('r'), KeyModifiers::CONTROL) => KeyAction::Redo,
-
-            // Search
-            (KeyCode::Char('/'), KeyModifiers::NONE) => KeyAction::SearchForward,
-            (KeyCode::Char('?'), KeyModifiers::NONE) => KeyAction::SearchBackward,
-            (KeyCode::Char('n'), KeyModifiers::NONE) => KeyAction::SearchNext,
-            (KeyCode::Char('N'), KeyModifiers::SHIFT) => KeyAction::SearchPrev,
-
-            // Command mode
-            (KeyCode::Char(':'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.in_command = true;
-                self.command_buffer.clear();
-                KeyAction::EnterCommand
-            }
-
-            _ => KeyAction::None,
-        }
+            _ => self.keymap.resolve(key).unwrap_or(KeyAction::None),
+        };
+        self.last_key = Some(key.code);
+        action
     }
 
     /// Process keys while in command mode.
