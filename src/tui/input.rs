@@ -145,6 +145,10 @@ pub enum KeyAction {
     /// Clear search highlight.
     SearchClear,
     FileManager,
+    SetMark,
+    JumpMark(bool),
+    SearchWord(bool),
+    Plugin(String),
     DeleteChars,
     ReplaceChar,
     JoinLines,

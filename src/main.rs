@@ -4,6 +4,7 @@ mod completion;
 mod core;
 mod lsp;
 mod navigation;
+mod plugins;
 mod tui;
 
 use crate::core::{
@@ -79,6 +80,10 @@ struct Editor {
     search_matches: Vec<(Position, Position)>,
     search_match_idx: Option<usize>,
     search_revision: Option<u64>,
+    search_whole_word: bool,
+    marks: std::collections::HashMap<char, Position>,
+    pending_mark: Option<KeyAction>,
+    last_mark_jump: Option<Position>,
     // Window command state (for Ctrl-w)
     window_command_pending: bool,
     lsp: Option<lsp::Client>,
@@ -89,7 +94,15 @@ struct Editor {
     rename_plan: Option<Vec<navigation::FileEdit>>,
     finder: Option<navigation::Finder>,
     browser: Option<navigation::Browser>,
+    pending_plugin: Option<plugins::Pending>,
+    plugin_runs: Vec<PluginRun>,
     jumps: Vec<(std::path::PathBuf, Position)>,
+}
+
+struct PluginRun {
+    snapshot: Rc<Buffer>,
+    offset: usize,
+    receiver: std::sync::mpsc::Receiver<Result<Vec<plugins::Effect>, String>>,
 }
 
 /// Text object kind for two-key sequences (iw, aw, i", a").
@@ -184,6 +197,10 @@ impl Editor {
             search_matches: Vec::new(),
             search_match_idx: None,
             search_revision: None,
+            search_whole_word: false,
+            marks: std::collections::HashMap::new(),
+            pending_mark: None,
+            last_mark_jump: None,
             window_command_pending: false,
             lsp: None,
             diagnostics: Vec::new(),
@@ -193,6 +210,8 @@ impl Editor {
             rename_plan: None,
             finder: None,
             browser: None,
+            pending_plugin: None,
+            plugin_runs: Vec::new(),
             jumps: Vec::new(),
         })
     }
@@ -201,6 +220,7 @@ impl Editor {
     fn run(&mut self) -> Result<()> {
         while !self.quit {
             self.poll_lsp();
+            self.poll_plugins();
             self.poll_completion();
             if self.browser.is_some() {
                 self.handle_browser()?;
@@ -325,6 +345,7 @@ impl Editor {
             return;
         }
         if key.code == KeyCode::Esc {
+            self.pending_mark = None;
             self.pending_count = None;
             self.pending_operator = None;
             self.pending_text_object = None;
@@ -334,6 +355,33 @@ impl Editor {
             self.awaiting_register = false;
             self.operator_count = None;
             self.input_handler.clear_prefix();
+            return;
+        }
+        if let Some(action) = self.pending_mark.take() {
+            if let KeyCode::Char(name) = key.code {
+                match action {
+                    KeyAction::SetMark if name.is_ascii_lowercase() => {
+                        self.marks.insert(name, self.active_cursor().position);
+                    }
+                    KeyAction::JumpMark(linewise) => {
+                        let target = if name == '\'' || name == '`' {
+                            self.last_mark_jump
+                        } else {
+                            self.marks.get(&name).copied()
+                        };
+                        if let Some(mut target) = target {
+                            self.last_mark_jump = Some(self.active_cursor().position);
+                            if linewise {
+                                target.col = 0;
+                            }
+                            self.set_cursor(target);
+                        } else {
+                            self.message = Some("Mark not set".into());
+                        }
+                    }
+                    _ => self.message = Some("Use a lowercase mark name".into()),
+                }
+            }
             return;
         }
         if self.pending_operator.is_none()
@@ -706,6 +754,9 @@ impl Editor {
             KeyAction::SearchPrev => self.search_prev(),
             KeyAction::SearchClear => self.clear_search(),
             KeyAction::FileManager => self.open_browser(),
+            KeyAction::SetMark | KeyAction::JumpMark(_) => self.pending_mark = Some(action),
+            KeyAction::SearchWord(forward) => self.search_word(forward),
+            KeyAction::Plugin(name) => self.run_plugin(&name),
             _ => {}
         }
     }
@@ -1123,6 +1174,10 @@ impl Editor {
     }
 
     fn execute_command(&mut self, cmd: &str) {
+        if cmd.trim() == "Plugins" || cmd.trim().starts_with("Plugins ") {
+            self.plugin_command(cmd.trim().strip_prefix("Plugins").unwrap_or("").trim());
+            return;
+        }
         if let Some(arguments) = cmd.trim().strip_prefix("lspstart ") {
             self.start_lsp(arguments);
             return;
@@ -1235,6 +1290,157 @@ impl Editor {
                 self.windows.close_active();
             }
             _ => eprintln!("Unknown command: {cmd}"),
+        }
+    }
+
+    fn plugin_manager() -> anyhow::Result<plugins::Manager> {
+        Ok(plugins::Manager::new(
+            plugins::data_dir()?,
+            std::path::PathBuf::from("keymaps.toml"),
+        ))
+    }
+
+    fn plugin_command(&mut self, args: &str) {
+        let result = (|| -> anyhow::Result<()> {
+            let words = lsp::command_words(args)?;
+            let manager = Self::plugin_manager()?;
+            match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                [] | ["list"] => {
+                    let lines = manager.list()?.into_iter().map(|m| format!("{}  {}", m.name, m.revision)).collect::<Vec<_>>();
+                    self.keymap_help = Some((if lines.is_empty() { vec!["No plugins installed".into()] } else { lines }, 0));
+                }
+                [operation @ ("install" | "update"), source, revision] => {
+                    let prepared = manager.prepare(std::path::Path::new(source), revision, *operation == "update")?;
+                    self.keymap_help = Some((vec![
+                        format!("{} {} at {}", operation, prepared.manifest.name, prepared.manifest.revision),
+                        format!("Source {}", prepared.source.display()),
+                        "Close with q, then :Plugins approve or :Plugins cancel".into(),
+                        "Lua code runs with your user permissions when invoked.".into(),
+                    ], 0));
+                    self.pending_plugin = Some(plugins::Pending::Install(prepared));
+                }
+                ["remove", name] => {
+                    anyhow::ensure!(manager.list()?.iter().any(|m| m.name == *name), "Plugin is not installed");
+                    self.pending_plugin = Some(plugins::Pending::Remove((*name).to_owned()));
+                    self.message = Some(format!("Remove {name}? Run :Plugins approve or :Plugins cancel"));
+                }
+                ["approve"] => {
+                    let pending = self.pending_plugin.take().ok_or_else(|| anyhow::anyhow!("No pending plugin operation"))?;
+                    manager.approve(pending)?;
+                    let maps = tui::config::Keymaps::load(std::path::Path::new("keymaps.toml")).map_err(anyhow::Error::msg)?;
+                    self.input_handler.replace_keymaps(maps);
+                    self.message = Some("Plugin configuration updated".into());
+                }
+                ["cancel"] => {
+                    self.pending_plugin = None;
+                    self.message = Some("Plugin operation cancelled".into());
+                }
+                ["run", name] => self.run_plugin(name),
+                _ => anyhow::bail!("Usage: :Plugins list | install/update path revision | remove/run name | approve | cancel"),
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.message = Some(format!("Plugins: {error:#}"));
+        }
+    }
+
+    fn run_plugin(&mut self, name: &str) {
+        match Self::plugin_manager().and_then(|manager| manager.entry(name)) {
+            Ok(entry) => {
+                let cursor = *self.active_cursor();
+                let buffer = self.active_buffer();
+                let receiver = plugins::run(
+                    entry,
+                    buffer.text(),
+                    cursor.position.row,
+                    cursor.position.col,
+                );
+                let snapshot = self.windows.active_window().unwrap().buffer.clone();
+                self.plugin_runs.push(PluginRun {
+                    snapshot,
+                    offset: cursor.offset,
+                    receiver,
+                });
+                self.message = Some(format!("Running plugin {name}"));
+            }
+            Err(error) => self.message = Some(format!("Plugin: {error:#}")),
+        }
+    }
+
+    fn poll_plugins(&mut self) {
+        let mut completed = Vec::new();
+        self.plugin_runs.retain(
+            |PluginRun {
+                 snapshot,
+                 offset,
+                 receiver,
+             }| match receiver.try_recv() {
+                Ok(result) => {
+                    completed.push((snapshot.clone(), *offset, result));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    completed.push((
+                        snapshot.clone(),
+                        *offset,
+                        Err("Plugin worker stopped".into()),
+                    ));
+                    false
+                }
+            },
+        );
+        for (snapshot, offset, result) in completed {
+            let effects = match result {
+                Ok(effects) => effects,
+                Err(error) => {
+                    self.message = Some(format!("Plugin: {error}"));
+                    continue;
+                }
+            };
+            let previous = self.windows.active_window().unwrap().buffer.clone();
+            let unchanged = self.mode == EditorMode::Normal
+                && Rc::ptr_eq(&previous, &snapshot)
+                && self.active_cursor().offset == offset;
+            let mut insertion = offset;
+            let mut grouped = false;
+            for effect in effects {
+                match effect {
+                    plugins::Effect::Message(message) => self.message = Some(message),
+                    plugins::Effect::Insert(text) if unchanged => {
+                        if !grouped {
+                            self.undo.start_group();
+                            grouped = true;
+                        }
+                        if self
+                            .active_buffer_mut()
+                            .replace_chars(insertion, insertion, &text)
+                            .is_ok()
+                        {
+                            self.undo.record(UndoAction::Replace {
+                                offset: insertion,
+                                removed: String::new(),
+                                inserted: text.clone(),
+                            });
+                            insertion += text.chars().count();
+                            let position =
+                                Cursor::from_offset(self.active_buffer().rope(), insertion)
+                                    .position;
+                            self.set_cursor(position);
+                        }
+                    }
+                    plugins::Effect::Insert(_) => {
+                        self.message = Some(
+                            "Plugin edit discarded because the buffer or cursor changed".into(),
+                        )
+                    }
+                }
+            }
+            if grouped {
+                self.undo.end_group();
+            }
+            self.sync_views(previous);
         }
     }
 
@@ -1446,6 +1652,8 @@ impl Editor {
         if let Some(buffer) = next {
             self.windows.active_window_mut().unwrap().buffer = Rc::new(buffer);
             self.undo.clear();
+            self.marks.clear();
+            self.last_mark_jump = None;
             self.clear_search();
             self.lsp = None;
             self.lsp_ready = false;
@@ -1712,16 +1920,56 @@ impl Editor {
     }
 
     fn start_search(&mut self, forward: bool) {
+        self.search_whole_word = false;
         self.mode = EditorMode::Command;
         self.command_buffer = if forward { "/".into() } else { "?".into() };
         self.search_forward = forward;
+    }
+
+    fn search_word(&mut self, forward: bool) {
+        let cursor = *self.active_cursor();
+        let rope = self.active_buffer().rope();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if rope.get_char(cursor.offset).is_none_or(|c| !is_word(c)) {
+            return;
+        }
+        let mut start = cursor.offset;
+        let mut end = cursor.offset;
+        while start > 0 && is_word(rope.char(start - 1)) {
+            start -= 1;
+        }
+        while end < rope.len_chars() && is_word(rope.char(end)) {
+            end += 1;
+        }
+        self.search_query = Some(rope.slice(start..end).to_string());
+        self.search_forward = forward;
+        self.search_whole_word = true;
+        self.perform_search();
+    }
+
+    fn search_results(&self, query: &str) -> Vec<(Position, Position)> {
+        let buffer = self.active_buffer();
+        let rope = buffer.rope();
+        let matches = buffer.find_all(query, self.search_whole_word);
+        if !self.search_whole_word {
+            return matches;
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        matches
+            .into_iter()
+            .filter(|(start, end)| {
+                let a = Cursor::from_position(rope, *start).offset;
+                let b = Cursor::from_position(rope, *end).offset;
+                (a == 0 || !word(rope.char(a - 1))) && rope.get_char(b).is_none_or(|c| !word(c))
+            })
+            .collect()
     }
 
     fn perform_search(&mut self) {
         let Some(query) = self.search_query.as_deref() else {
             return;
         };
-        self.search_matches = self.active_buffer().find_all(query, false);
+        self.search_matches = self.search_results(query);
         self.search_revision = Some(self.active_buffer().revision());
         let position = self.active_cursor().position;
         self.search_match_idx = if self.search_forward {
@@ -1751,7 +1999,7 @@ impl Editor {
             let Some(query) = self.search_query.as_deref() else {
                 return;
             };
-            self.search_matches = self.active_buffer().find_all(query, false);
+            self.search_matches = self.search_results(query);
             self.search_revision = Some(self.active_buffer().revision());
         }
         let len = self.search_matches.len();
@@ -1776,6 +2024,7 @@ impl Editor {
     }
 
     fn clear_search(&mut self) {
+        self.search_whole_word = false;
         self.search_query = None;
         self.search_revision = None;
         self.search_matches.clear();
@@ -1866,6 +2115,10 @@ mod tests {
             search_matches: Vec::new(),
             search_match_idx: None,
             search_revision: None,
+            search_whole_word: false,
+            marks: std::collections::HashMap::new(),
+            pending_mark: None,
+            last_mark_jump: None,
             window_command_pending: false,
             lsp: None,
             diagnostics: Vec::new(),
@@ -1875,6 +2128,8 @@ mod tests {
             rename_plan: None,
             finder: None,
             browser: None,
+            pending_plugin: None,
+            plugin_runs: Vec::new(),
             jumps: Vec::new(),
         }
     }
@@ -1995,6 +2250,17 @@ mod tests {
             &editor.windows.windows[0].buffer,
             &editor.windows.windows[1].buffer
         ));
+    }
+
+    #[test]
+    fn marks_and_whole_word_search() {
+        let mut editor = editor("one two one_one one");
+        keys(&mut editor, "maw`a");
+        assert_eq!(editor.active_cursor().position, Position::origin());
+        keys(&mut editor, "*");
+        assert_eq!(editor.active_cursor().position, Position::new(0, 16));
+        keys(&mut editor, "n");
+        assert_eq!(editor.active_cursor().position, Position::origin());
     }
 
     #[test]

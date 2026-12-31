@@ -1,6 +1,6 @@
 # rustvim
 
-A Rust terminal editor inspired by Neovim. The current checkpoint covers the modal input and keymap layer. Later milestones remain in progress.
+A Rust terminal editor inspired by Neovim. See PROGRESS.md for implemented features and remaining work.
 
 ## Run
 
@@ -52,6 +52,24 @@ With a language server started, place the cursor on a symbol and use `:definitio
 Use `:rename new_name` to preview a workspace rename. Close the preview with q, then use `:applyrename` to apply or `:cancelrename` to discard. Applying writes other workspace files immediately. Save the current buffer separately. File operations and edits outside the working directory are unsupported.
 
 Use `:files` to open the fuzzy finder. Type to filter, use Up/Down to select, Enter to open and Escape to close. The finder skips .git, target and node_modules directories and does not follow symlinks.
+
+## Marks and word search
+
+Use `ma` to set a buffer-local mark, `'a` to jump to its line, and `` `a `` to jump to its exact position. `*` and `#` search forward and backward for the whole word under the cursor.
+
+## Local Lua plugins
+
+Create a directory containing `plugin.json` and a Lua entry file. For example:
+
+```json
+{"name":"example","revision":"v1","entry":"main.lua","keymaps":["space z"]}
+```
+
+The entry can call `ferrivi.message("Hello")`, `ferrivi.get_buffer()`, `ferrivi.get_cursor()` (zero-based row and column), and `ferrivi.insert("text")`. For example, `ferrivi.message(ferrivi.get_buffer())` displays the buffer text.
+
+Use `:Plugins install path/to/directory v1`, review the source, close the listing with q, then run `:Plugins approve` or `:Plugins cancel`. Use `:Plugins list`, `:Plugins update path/to/directory v2`, `:Plugins remove example`, or `:Plugins run example`. Updates and removals also require approval. Installed bindings are added to the working directory's keymaps.toml; conflicts are rejected.
+
+Only the manifest and entry script are copied into the editor's user data directory. Sources are local directories with an explicit matching revision label. Labels are not cryptographic signatures. Running a plugin requires an existing LuaJIT executable on PATH, or set `RUSTVIM_LUA` to its executable path. Scripts run with your user permissions and are not sandboxed. Review scripts before running them. No runtime or plugin is downloaded automatically.
 
 ## Checks
 

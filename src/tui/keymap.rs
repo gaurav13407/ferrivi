@@ -11,6 +11,20 @@ pub struct NamedAction {
     pub action: KeyAction,
 }
 
+pub fn resolve_action(name: &str) -> Result<KeyAction, String> {
+    if let Some(plugin) = name.strip_prefix("plugin:") {
+        if crate::plugins::valid_name(plugin) {
+            return Ok(KeyAction::Plugin(plugin.to_owned()));
+        }
+        return Err("Invalid plugin name".into());
+    }
+    named_actions()
+        .into_iter()
+        .find(|action| action.name == name)
+        .map(|action| action.action)
+        .ok_or_else(|| format!("Unknown action: {name}"))
+}
+
 /// Default actions are also the vocabulary available to configuration.
 pub fn named_actions() -> Vec<NamedAction> {
     use KeyAction::*;
@@ -68,6 +82,11 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("search_next", SearchNext),
         ("search_prev", SearchPrev),
         ("file_manager", FileManager),
+        ("set_mark", SetMark),
+        ("jump_mark_line", JumpMark(true)),
+        ("jump_mark", JumpMark(false)),
+        ("search_word", SearchWord(true)),
+        ("search_word_back", SearchWord(false)),
         ("save", Save),
         ("quit", Quit),
         ("exit_insert", ExitInsert),
@@ -153,6 +172,11 @@ impl Default for Keymap {
             (C('w'), M::CONTROL, "window"),
             (C('/'), M::NONE, "search_forward"),
             (C('?'), M::NONE, "search_backward"),
+            (C('m'), M::NONE, "set_mark"),
+            (C('\''), M::NONE, "jump_mark_line"),
+            (C('`'), M::NONE, "jump_mark"),
+            (C('*'), M::NONE, "search_word"),
+            (C('#'), M::NONE, "search_word_back"),
             (C('n'), M::NONE, "search_next"),
             (C('N'), M::SHIFT, "search_prev"),
         ] {
@@ -260,16 +284,13 @@ impl Keymap {
         modifiers: KeyModifiers,
         name: &str,
     ) -> Result<(), String> {
-        let action = named_actions()
-            .into_iter()
-            .find(|action| action.name == name)
-            .ok_or_else(|| format!("Unknown action: {name}"))?;
+        let action = resolve_action(name)?;
         let stroke = (code, modifiers);
-        if self.bindings.get(&stroke) != Some(&action.action) {
+        if self.bindings.get(&stroke) != Some(&action) {
             self.sequences
                 .retain(|keys, _| keys.first() != Some(&stroke));
         }
-        self.bindings.insert(stroke, action.action);
+        self.bindings.insert(stroke, action);
         Ok(())
     }
 
@@ -301,12 +322,17 @@ impl Keymap {
         {
             return Err("Conflicting key sequence".into());
         }
-        let action = named_actions()
-            .into_iter()
-            .find(|action| action.name == name)
-            .ok_or_else(|| format!("Unknown action: {name}"))?;
-        self.sequences.insert(keys, action.action);
+        let action = resolve_action(name)?;
+        self.sequences.insert(keys, action);
         Ok(())
+    }
+
+    pub fn conflicts(&self, keys: &[(KeyCode, KeyModifiers)]) -> bool {
+        self.bindings.contains_key(&keys[0])
+            || self
+                .sequences
+                .keys()
+                .any(|existing| existing.starts_with(keys) || keys.starts_with(existing))
     }
 
     pub fn resolve_sequence(&self, keys: &[(KeyCode, KeyModifiers)]) -> Option<KeyAction> {
@@ -331,7 +357,10 @@ impl Keymap {
                 .iter()
                 .find(|entry| &entry.action == action)
                 .map(|entry| entry.name.to_owned())
-                .unwrap_or_else(|| format!("{action:?}"));
+                .unwrap_or_else(|| match action {
+                    KeyAction::Plugin(name) => format!("plugin:{name}"),
+                    _ => format!("{action:?}"),
+                });
             format!("{keys} = {name}")
         };
         let mut lines: Vec<_> = self

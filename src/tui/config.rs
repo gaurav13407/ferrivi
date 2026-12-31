@@ -2,7 +2,7 @@
 //! [keys.normal], [keys.insert], [keys.visual] and [keys.command] sections.
 
 use super::input::KeyAction;
-use super::keymap::{named_actions, Keymap};
+use super::keymap::{resolve_action, Keymap};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::collections::HashSet;
 use std::path::Path;
@@ -86,11 +86,7 @@ impl Keymaps {
                 {
                     return Err("Text-entry modes require single-key bindings".into());
                 }
-                let resolved = named_actions()
-                    .into_iter()
-                    .find(|entry| entry.name == action)
-                    .ok_or_else(|| format!("Unknown action: {action}"))?
-                    .action;
+                let resolved = resolve_action(action)?;
                 let valid = match section {
                     "[keys.insert]" => matches!(
                         resolved,
@@ -184,7 +180,7 @@ fn quoted(input: &str) -> Result<(&str, &str), String> {
     Ok((&rest[..end], &rest[end + quote.len_utf8()..]))
 }
 
-fn parse_keys(input: &str) -> Result<Vec<(KeyCode, KeyModifiers)>, String> {
+pub fn parse_keys(input: &str) -> Result<Vec<(KeyCode, KeyModifiers)>, String> {
     let mut keys = Vec::new();
     for token in input.split_whitespace() {
         let (name, modifiers) = if let Some(name) = token.strip_prefix("ctrl-") {

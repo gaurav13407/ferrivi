@@ -1,5 +1,11 @@
 # Verification notes
 
+## Milestones 9 and 10 local checks
+
+On macOS arm64, offline locked tests passed 182 with 0 failed and 2 ignored. Formatting, all-targets Clippy with warnings denied, and the offline locked release build passed. The ignored Lua API fixture was run separately with the already available LuaJIT runtime and passed. The other ignored test is the terminal renderer test.
+
+Project-local fixtures cover plugin installation, update, removal, keymap registration and conflicts, changed sources and unsafe paths. Editor tests cover marks and whole-word search. Windows and Linux execution and interactive plugin workflows have not been verified for this checkpoint.
+
 ## Baseline observations
 
 At commit 14af1c6, offline cargo tests passed 118 tests with one ignored. Manual TUI exercises covered basic insert, Unicode, movement, search, yank/paste, visual delete, save and quit.

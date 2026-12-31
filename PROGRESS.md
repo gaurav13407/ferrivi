@@ -14,12 +14,12 @@
 - [x] 6. LSP startup, document synchronization, diagnostics. Local protocol and process smoke checks passed. Real language-server and Windows/Linux verification remain pending.
 - [x] 7. Completion popup, sources, ranking, edits, stale response handling and position conversion. Local tests passed. Production language-server and Windows/Linux verification remain pending.
 - [x] 8. Definition, hover, rename and fuzzy file finder. Local protocol fixtures and terminal checks passed. Production language-server and Windows/Linux verification remain pending.
-- [ ] 9. Additional Neovim basics.
-- [ ] 10. Lua API and VS Code-like plugin manager.
+- [x] 9. Buffer-local marks, exact and linewise jumps, and whole-word search.
+- [x] 10. Local Lua API and VS Code-like plugin manager. See limitations below.
 
 ## Next checkpoint
 
-Milestone 9 covers additional Neovim basics. Milestone 5 still needs a linked Tree-sitter grammar and real query integration tests. Fetching the grammar requires approval.
+Milestone 5 still needs a linked Tree-sitter grammar and real query integration tests. Fetching the grammar requires approval.
 
 ## Release plan
 
@@ -42,7 +42,7 @@ Implement the manager in Rust with a project-local fixture source for tests. Pro
 - [x] Render the viewport around the active cursor and test far-line navigation.
 - [x] Implement counted line operators, including the reported 2dd case.
 - [x] Complete configurable mode keymaps, listing and reload commands.
-- [ ] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
+- [x] Implement the Rust plugin installer with project-local fixtures and automatic plugin keymap registration.
 
 Manual observations and their limitations are recorded in [TESTING.md](TESTING.md).
 - [x] Fix linewise yank/put adding an extra blank line. Put now normalizes line endings and records undo; regression covers V j y P content.
@@ -103,3 +103,10 @@ Manual observations and their limitations are recorded in [TESTING.md](TESTING.m
 - Normal mode requests a steady block and Insert mode a blinking bar. The status line continues to identify the mode.
 - Rendering skips unchanged frames, batches output and clears the screen only when layout or overlay geometry changes.
 - Space f and :explore open a directory browser. The file finder remains available through :files.
+
+## Milestones 9 and 10
+
+- Added buffer-local lowercase marks, line and exact-position jumps, and forward/backward whole-word search.
+- Added a Rust local plugin manager with explicit revision matching and approval for installation, update and removal. It stages files in the user data directory and updates the managed keymaps block after conflict validation.
+- Added a Lua process API for reading the buffer and cursor, displaying messages and inserting text. Plugin edits are discarded if the active buffer, cursor or mode changes before completion.
+- Plugins require an existing LuaJIT runtime and execute with user permissions. Only the entry script and manifest are installed. Remote sources, a sandbox and a bundled runtime are not provided.
