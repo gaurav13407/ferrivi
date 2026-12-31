@@ -51,13 +51,18 @@ pub fn named_actions() -> Vec<NamedAction> {
         ("search_prev", SearchPrev),
         ("save", Save),
         ("quit", Quit),
+        ("exit_insert", ExitInsert),
+        ("insert_newline", InsertNewline),
+        ("backspace", Backspace),
+        ("delete_char", DeleteChar),
+        ("exit_visual", ExitVisual),
     ]
     .into_iter()
     .map(|(name, action)| NamedAction { name, action })
     .collect()
 }
 
-/// A normal-mode map. Prefix handling for operators remains in the input parser.
+/// A keymap for one mode. Prefix handling remains in the input parser.
 #[derive(Debug)]
 pub struct Keymap {
     bindings: HashMap<(KeyCode, KeyModifiers), KeyAction>,
@@ -112,6 +117,41 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    pub fn empty() -> Self {
+        Self {
+            bindings: HashMap::new(),
+        }
+    }
+
+    pub fn insert_mode() -> Self {
+        let mut map = Self::empty();
+        for (code, name) in [
+            (KeyCode::Esc, "exit_insert"),
+            (KeyCode::Enter, "insert_newline"),
+            (KeyCode::Backspace, "backspace"),
+            (KeyCode::Delete, "delete_char"),
+        ] {
+            map.bind(code, KeyModifiers::NONE, name)
+                .expect("default action must exist");
+        }
+        map
+    }
+
+    pub fn visual_mode() -> Self {
+        let mut map = Self::default();
+        map.bindings
+            .retain(|_, action| matches!(action, KeyAction::Move(_) | KeyAction::Operator(_)));
+        for (code, modifiers) in [
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('v'), KeyModifiers::NONE),
+            (KeyCode::Char('V'), KeyModifiers::SHIFT),
+        ] {
+            map.bind(code, modifiers, "exit_visual")
+                .expect("default action must exist");
+        }
+        map
+    }
+
     /// Bind a named action, returning an error for an unknown name.
     pub fn bind(
         &mut self,

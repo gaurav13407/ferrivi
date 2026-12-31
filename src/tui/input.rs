@@ -143,6 +143,8 @@ pub enum KeyAction {
 #[allow(dead_code)]
 pub struct InputHandler {
     keymap: Keymap,
+    insert_keymap: Keymap,
+    visual_keymap: Keymap,
     /// Buffer for command line input.
     command_buffer: String,
     /// Whether we're in command mode.
@@ -157,6 +159,8 @@ impl InputHandler {
     pub fn new() -> Self {
         Self {
             keymap: Keymap::default(),
+            insert_keymap: Keymap::insert_mode(),
+            visual_keymap: Keymap::visual_mode(),
             command_buffer: String::new(),
             in_command: false,
             last_key: None,
@@ -248,48 +252,26 @@ impl InputHandler {
 
     /// Handle insert mode keys.
     pub fn process_insert_key(&mut self, key: KeyEvent) -> KeyAction {
-        match key.code {
-            KeyCode::Esc => KeyAction::ExitInsert,
-            KeyCode::Char(c) => KeyAction::InsertChar(c),
-            KeyCode::Enter => KeyAction::InsertNewline,
-            KeyCode::Backspace => KeyAction::Backspace,
-            KeyCode::Delete => KeyAction::DeleteChar,
-            _ => KeyAction::None,
-        }
+        self.insert_keymap
+            .resolve(key)
+            .unwrap_or_else(|| match key.code {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    KeyAction::InsertChar(c)
+                }
+                _ => KeyAction::None,
+            })
     }
 
     /// Handle visual mode keys.
     pub fn process_visual_key(&mut self, key: KeyEvent) -> KeyAction {
-        let action = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => KeyAction::ExitVisual,
-            (KeyCode::Char('v'), KeyModifiers::NONE) => KeyAction::ExitVisual,
-            (KeyCode::Char('V'), KeyModifiers::SHIFT) => KeyAction::ExitVisual,
-            // Movement keys in visual mode
-            (KeyCode::Char('h'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Left),
-            (KeyCode::Char('l'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Right),
-            (KeyCode::Char('j'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Down),
-            (KeyCode::Char('k'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::Up),
-            (KeyCode::Char('w'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordForward),
-            (KeyCode::Char('b'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordBackward),
-            (KeyCode::Char('e'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::WordEnd),
-            (KeyCode::Char('0'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::StartOfLine),
-            (KeyCode::Char('^'), KeyModifiers::NONE) => {
-                KeyAction::Move(MotionKind::FirstNonWhitespace)
-            }
-            (KeyCode::Char('$'), KeyModifiers::NONE) => KeyAction::Move(MotionKind::EndOfLine),
-            (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                if self.last_key == Some(KeyCode::Char('g')) {
-                    KeyAction::Move(MotionKind::FirstLine)
-                } else {
-                    KeyAction::None
-                }
-            }
-            (KeyCode::Char('G'), KeyModifiers::SHIFT) => KeyAction::Move(MotionKind::LastLine),
-            // Operators in visual mode
-            (KeyCode::Char('d'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Delete),
-            (KeyCode::Char('c'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Change),
-            (KeyCode::Char('y'), KeyModifiers::NONE) => KeyAction::Operator(OperatorKind::Yank),
-            _ => KeyAction::None,
+        let action = if key.code == KeyCode::Char('g') && self.last_key == Some(KeyCode::Char('g'))
+        {
+            KeyAction::Move(MotionKind::FirstLine)
+        } else {
+            self.visual_keymap.resolve(key).unwrap_or(KeyAction::None)
         };
         self.last_key = Some(key.code);
         action
@@ -321,6 +303,26 @@ mod tests {
         let handler = InputHandler::new();
         assert!(!handler.in_command_mode());
         assert_eq!(handler.command_buffer(), "");
+    }
+
+    #[test]
+    fn insert_and_visual_bindings_are_independent() {
+        let mut handler = InputHandler::new();
+        let key = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        handler
+            .insert_keymap
+            .bind(key.code, key.modifiers, "exit_insert")
+            .unwrap();
+        handler
+            .visual_keymap
+            .bind(key.code, key.modifiers, "exit_visual")
+            .unwrap();
+        assert_eq!(handler.process_insert_key(key), KeyAction::ExitInsert);
+        assert_eq!(handler.process_visual_key(key), KeyAction::ExitVisual);
+        assert_eq!(
+            handler.process_insert_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE)),
+            KeyAction::InsertChar('é')
+        );
     }
 
     #[test]

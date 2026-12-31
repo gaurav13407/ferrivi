@@ -23,3 +23,4 @@ Extend milestone 2 with insertion variants and keymap support across modes, then
 ## Feature log
 - Normal-mode named actions and keymap added. Input resolves defaults through the map; tests cover rebinding and shifted punctuation.
 - Implemented i/a/I/A/o/O placement through named actions. Tests cover Unicode columns, opening lines and unterminated buffers. Automatic indentation and grouped insert undo remain unfinished.
+- Insert and visual keys now resolve through independent named keymaps. Text entry retains Unicode character fallback. Rebinding tests pass. Command-line bindings and prefix handling remain unfinished.
