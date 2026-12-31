@@ -329,7 +329,32 @@ impl Editor {
                     self.mode = EditorMode::Insert;
                 }
             }
-            KeyAction::EnterInsert => self.mode = EditorMode::Insert,
+            KeyAction::EnterInsert
+            | KeyAction::Append
+            | KeyAction::InsertFirstNonWhitespace
+            | KeyAction::AppendEnd
+            | KeyAction::OpenBelow
+            | KeyAction::OpenAbove => {
+                use crate::core::insert::{prepare_insert, InsertPlacement};
+                let placement = match action {
+                    KeyAction::Append => InsertPlacement::AfterCursor,
+                    KeyAction::InsertFirstNonWhitespace => InsertPlacement::FirstNonWhitespace,
+                    KeyAction::AppendEnd => InsertPlacement::LineEnd,
+                    KeyAction::OpenBelow => InsertPlacement::Below,
+                    KeyAction::OpenAbove => InsertPlacement::Above,
+                    _ => InsertPlacement::AtCursor,
+                };
+                let cursor = *self.active_cursor();
+                let (cursor, edit) = prepare_insert(self.active_buffer_mut(), cursor, placement);
+                if let Some(position) = edit {
+                    self.undo.record(UndoAction::Insert {
+                        position,
+                        text: "\n".into(),
+                    });
+                }
+                self.set_cursor(cursor.position);
+                self.mode = EditorMode::Insert;
+            }
             KeyAction::EnterCommand => {
                 self.mode = EditorMode::Command;
                 self.command_buffer.clear();

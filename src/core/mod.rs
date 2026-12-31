@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod cursor;
+pub mod insert;
 pub mod motion;
 pub mod operator;
 pub mod position;

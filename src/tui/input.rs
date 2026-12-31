@@ -77,6 +77,16 @@ pub enum KeyAction {
     OperatorLine(OperatorKind),
     /// Enter insert mode.
     EnterInsert,
+    /// Enter insert mode after the cursor.
+    Append,
+    /// Enter insert mode at the first nonblank character.
+    InsertFirstNonWhitespace,
+    /// Enter insert mode at the end of the line.
+    AppendEnd,
+    /// Open a line below the cursor.
+    OpenBelow,
+    /// Open a line above the cursor.
+    OpenAbove,
     /// Exit insert mode (Esc).
     ExitInsert,
     /// Insert a character.
