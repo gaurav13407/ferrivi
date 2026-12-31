@@ -1,6 +1,6 @@
 //! Window management for splits.
 
-use crate::core::{Buffer, Cursor, position::Position};
+use crate::core::{position::Position, Buffer, Cursor};
 use std::rc::Rc;
 
 /// A window view into a buffer.
@@ -40,7 +40,7 @@ impl Window {
             height,
             width,
             position,
-            active: false,
+            active: true,
             id,
         }
     }
@@ -105,7 +105,8 @@ impl WindowManager {
 
     /// Get a mutable reference to the active window.
     pub fn active_window_mut(&mut self) -> Option<&mut Window> {
-        self.active_window_idx.and_then(|idx| self.windows.get_mut(idx))
+        self.active_window_idx
+            .and_then(|idx| self.windows.get_mut(idx))
     }
 
     /// Get all windows.
@@ -123,8 +124,12 @@ impl WindowManager {
         if let Some(active_idx) = self.active_window_idx {
             let active_window = &self.windows[active_idx];
             let new_height = total_height / 2;
-            let new_position = (active_window.position.0 + new_height, active_window.position.1);
+            let new_position = (
+                active_window.position.0 + new_height,
+                active_window.position.1,
+            );
             let new_window = active_window.split(new_height, total_width, new_position);
+            self.windows[active_idx].active = false;
             self.windows.insert(active_idx + 1, new_window);
             self.active_window_idx = Some(active_idx + 1);
             self.layout = Layout::HorizontalSplit;
@@ -137,8 +142,12 @@ impl WindowManager {
         if let Some(active_idx) = self.active_window_idx {
             let active_window = &self.windows[active_idx];
             let new_width = total_width / 2;
-            let new_position = (active_window.position.0, active_window.position.1 + new_width);
+            let new_position = (
+                active_window.position.0,
+                active_window.position.1 + new_width,
+            );
             let new_window = active_window.split(total_height, new_width, new_position);
+            self.windows[active_idx].active = false;
             self.windows.insert(active_idx + 1, new_window);
             self.active_window_idx = Some(active_idx + 1);
             self.layout = Layout::VerticalSplit;

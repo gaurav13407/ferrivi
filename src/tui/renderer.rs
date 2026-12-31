@@ -1,6 +1,9 @@
 //! Terminal rendering using crossterm.
 
-use crate::core::{Buffer, Cursor, window::{Window, WindowManager, Layout}};
+use crate::core::{
+    window::{Layout, Window, WindowManager},
+    Buffer, Cursor,
+};
 use crossterm::{
     cursor, execute, queue,
     style::{Print, ResetColor, SetForegroundColor},

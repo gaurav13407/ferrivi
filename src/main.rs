@@ -87,7 +87,7 @@ impl Editor {
     /// Get a mutable reference to the active window's buffer.
     fn active_buffer_mut(&mut self) -> &mut Buffer {
         let window = self.windows.active_window_mut().unwrap();
-        Rc::get_mut(&mut window.buffer).unwrap()
+        Rc::make_mut(&mut window.buffer)
     }
 
     /// Get the active window's cursor.
@@ -95,9 +95,23 @@ impl Editor {
         &self.windows.active_window().unwrap().cursor
     }
 
-    /// Get a mutable reference to the active window's cursor.
-    fn active_cursor_mut(&mut self) -> &mut Cursor {
-        &mut self.windows.active_window_mut().unwrap().cursor
+    fn set_cursor(&mut self, position: Position) {
+        let buffer = self.active_buffer_mut();
+        buffer.set_cursor(position);
+        let cursor = buffer.cursor();
+        self.windows.active_window_mut().unwrap().cursor = cursor;
+    }
+
+    fn sync_views(&mut self, previous: Rc<Buffer>) {
+        let current = self.windows.active_window().unwrap().buffer.clone();
+        if !Rc::ptr_eq(&previous, &current) {
+            for window in self.windows.windows_mut() {
+                if Rc::ptr_eq(&window.buffer, &previous) {
+                    window.buffer = current.clone();
+                    window.cursor.sync_offset(window.buffer.rope());
+                }
+            }
+        }
     }
 
     /// Create a new editor, optionally opening a file.
@@ -187,428 +201,297 @@ impl Editor {
         // Poll for key events with a small timeout
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
+                let previous = self.windows.active_window().unwrap().buffer.clone();
                 self.process_normal_key(key);
+                self.sync_views(previous);
             }
         }
         Ok(())
     }
 
-    /// Process a key in normal mode.
     fn process_normal_key(&mut self, key: KeyEvent) {
-        // Handle window command prefix (Ctrl-w)
         if self.window_command_pending {
             self.handle_window_command(key);
             return;
         }
-
-        // Handle Ctrl-w for window commands
-        if key.code == KeyCode::Char('w') && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Char('w')
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
+        {
             self.window_command_pending = true;
             return;
         }
-
-        // Handle count input (digits 1-9)
         if let KeyCode::Char(c @ '1'..='9') = key.code {
             let digit = c as usize - '0' as usize;
             self.pending_count = Some(
                 self.pending_count
-                    .map_or(digit, |c| c * 10 + digit)
+                    .map_or(digit, |n| n * 10 + digit)
                     .min(9999),
             );
             return;
         }
-
-        let action = self
-            .input_handler
-            .process_key(key, self.active_buffer(), self.active_cursor());
-
-        // Handle text object sequences (iw, aw, i", a")
-        if let KeyAction::Move(_) = action {
-            // This is a regular motion, handle normally below
-        } else if self.pending_operator.is_some() && self.pending_text_object.is_none() {
-            // Check for text object start keys (i, a)
-            if let KeyCode::Char('i') = key.code {
-                self.pending_text_object = Some(TextObjectKind::Inner);
-                return;
-            } else if let KeyCode::Char('a') = key.code {
-                self.pending_text_object = Some(TextObjectKind::Around);
-                return;
-            }
-        } else if let Some(text_obj_kind) = self.pending_text_object.take() {
-            // We have a pending text object, check for completion keys
-            let motion_kind = match (text_obj_kind, key.code) {
+        if let Some(kind) = self.pending_text_object.take() {
+            let motion = match (kind, key.code) {
                 (TextObjectKind::Inner, KeyCode::Char('w')) => Some(MotionKind::InnerWord),
                 (TextObjectKind::Around, KeyCode::Char('w')) => Some(MotionKind::AroundWord),
                 (TextObjectKind::Inner, KeyCode::Char('"')) => Some(MotionKind::InnerQuote),
                 (TextObjectKind::Around, KeyCode::Char('"')) => Some(MotionKind::AroundQuote),
                 _ => None,
             };
-
-            if let Some(motion_kind) = motion_kind {
-                let count = self.pending_count.take().unwrap_or(1);
-                let motion = self.motion_with_count(motion_kind, count);
-
-                if let Some(op_kind) = self.pending_operator.take() {
-                    self.apply_operator(op_kind, motion);
+            if let (Some(kind), Some(op)) = (motion, self.pending_operator.take()) {
+                self.apply_operator(op, kind.motion());
+            }
+            return;
+        }
+        if self.pending_operator.is_some() {
+            match key.code {
+                KeyCode::Char('i') => {
+                    self.pending_text_object = Some(TextObjectKind::Inner);
                     return;
                 }
+                KeyCode::Char('a') => {
+                    self.pending_text_object = Some(TextObjectKind::Around);
+                    return;
+                }
+                _ => {}
             }
-            // If we get here, the text object wasn't completed, clear the pending operator too
-            self.pending_operator = None;
         }
-
-        // If we have a pending operator and get a motion, apply it
-        if let KeyAction::Move(motion_kind) = action {
-            let count = self.pending_count.take().unwrap_or(1);
-            let motion = self.motion_with_count(motion_kind, count);
-
-            if let Some(op_kind) = self.pending_operator.take() {
-                self.apply_operator(op_kind, motion);
-            } else {
-                // Regular move with optional count
-                let cursor = self.active_cursor_mut();
-                let buffer = self.active_buffer();
-                *cursor = motion.apply(buffer, cursor);
-                buffer.set_cursor(cursor.position);
-            }
-        } else {
-            self.execute_action(action);
-        }
+        let cursor = *self.active_cursor();
+        let buffer = self.windows.active_window().unwrap().buffer.clone();
+        let action = self.input_handler.process_key(key, &buffer, &cursor);
+        self.execute_action(action);
     }
 
-    /// Apply an operator with a motion.
-    fn apply_operator(&mut self, op_kind: OperatorKind, motion: Box<dyn Motion>) {
-        // Record undo action before applying
-        let cursor = self.active_cursor_mut();
+    fn apply_operator(&mut self, op: OperatorKind, motion: Box<dyn Motion>) {
+        let cursor = *self.active_cursor();
         let buffer = self.active_buffer();
-        let start = cursor.position;
-        let end_cursor = motion.apply(buffer, cursor);
-        let end = end_cursor.position;
-        let (start_pos, end_pos) = if start > end {
-            (end, start)
+        let end = motion.apply(buffer, &cursor).position;
+        let (start, end) = if cursor.position > end {
+            (end, cursor.position)
         } else {
-            (start, end)
+            (cursor.position, end)
         };
-
-        let start_offset = Cursor::from_position(buffer.rope(), start_pos).offset;
-        let end_offset = Cursor::from_position(buffer.rope(), end_pos).offset;
-        let deleted_text = buffer
-            .rope()
-            .slice(start_offset..end_offset)
-            .to_string();
-
-        let result = match op_kind {
-            OperatorKind::Delete => {
-                self.undo.record(UndoAction::Delete {
-                    start: start_pos,
-                    end: end_pos,
-                    deleted_text,
-                });
-                Delete.apply(&mut self.active_buffer_mut(), cursor, motion.as_ref())
-            }
-            OperatorKind::Change => {
-                self.undo.record(UndoAction::Delete {
-                    start: start_pos,
-                    end: end_pos,
-                    deleted_text,
-                });
-                Change.apply(&mut self.active_buffer_mut(), cursor, motion.as_ref())
-            }
-            OperatorKind::Yank => {
-                // Yank doesn't modify buffer, no undo needed
-                Yank.apply(&mut self.active_buffer_mut(), cursor, motion.as_ref())
-            }
+        let from = Cursor::from_position(buffer.rope(), start).offset;
+        let to = Cursor::from_position(buffer.rope(), end).offset;
+        let deleted_text = buffer.rope().slice(from..to).to_string();
+        if !matches!(op, OperatorKind::Yank) && from != to {
+            self.undo.record(UndoAction::Delete {
+                start,
+                end,
+                deleted_text,
+            });
+        }
+        let buffer = self.active_buffer_mut();
+        let result = match op {
+            OperatorKind::Delete => Delete.apply(buffer, &cursor, motion.as_ref()),
+            OperatorKind::Change => Change.apply(buffer, &cursor, motion.as_ref()),
+            OperatorKind::Yank => Yank.apply(buffer, &cursor, motion.as_ref()),
         };
-        // Store in unnamed register
+        self.set_cursor(result.cursor.position);
         self.registers.set_unnamed(result.text, result.linewise);
-        *cursor = result.cursor;
+        if matches!(op, OperatorKind::Change) {
+            self.mode = EditorMode::Insert;
+        }
     }
 
-    /// Execute an action.
     fn execute_action(&mut self, action: KeyAction) {
         match action {
-            KeyAction::Move(motion_kind) => {
+            KeyAction::Move(kind) => {
                 let count = self.pending_count.take().unwrap_or(1);
-                let motion = self.motion_with_count(motion_kind, count);
-                let cursor = self.active_cursor_mut();
-                let buffer = self.active_buffer();
-                *cursor = motion.apply(buffer, cursor);
-                buffer.set_cursor(cursor.position);
+                let motion = self.motion_with_count(kind, count);
+                if let Some(op) = self.pending_operator.take() {
+                    self.apply_operator(op, motion);
+                } else {
+                    let cursor = motion.apply(self.active_buffer(), self.active_cursor());
+                    self.set_cursor(cursor.position);
+                }
             }
-            KeyAction::Operator(op_kind) => {
-                self.pending_operator = Some(op_kind);
+            KeyAction::Operator(op) => self.pending_operator = Some(op),
+            KeyAction::OperatorLine(op) => {
+                self.pending_operator = None;
+                let cursor = *self.active_cursor();
+                let line = cursor.position.row;
+                if !matches!(op, OperatorKind::Yank) {
+                    let deleted_text = self.active_buffer().line(line).unwrap_or_default();
+                    self.undo
+                        .record(UndoAction::DeleteLine { line, deleted_text });
+                }
+                let buffer = self.active_buffer_mut();
+                let result = match op {
+                    OperatorKind::Delete => DeleteLine.apply(buffer, &cursor, &Down),
+                    OperatorKind::Change => ChangeLine.apply(buffer, &cursor, &Down),
+                    OperatorKind::Yank => YankLine.apply(buffer, &cursor, &Down),
+                };
+                self.set_cursor(result.cursor.position);
+                self.registers.set_unnamed(result.text, result.linewise);
+                if matches!(op, OperatorKind::Change) {
+                    self.mode = EditorMode::Insert;
+                }
             }
-            KeyAction::OperatorLine(op_kind) => {
-                // Line-wise operator: apply immediately with line motion
-                self.apply_operator_line(op_kind);
-            }
-            KeyAction::EnterInsert => {
-                self.mode = EditorMode::Insert;
-            }
+            KeyAction::EnterInsert => self.mode = EditorMode::Insert,
             KeyAction::EnterCommand => {
                 self.mode = EditorMode::Command;
                 self.command_buffer.clear();
             }
-            KeyAction::EnterVisual => {
-                self.mode = EditorMode::Visual;
-                self.visual_anchor = Some(*self.active_cursor());
-            }
-            KeyAction::EnterVisualLine => {
-                self.mode = EditorMode::VisualLine;
-                self.visual_anchor = Some(*self.active_cursor());
-            }
-            KeyAction::EnterVisualBlock => {
-                self.mode = EditorMode::VisualBlock;
+            KeyAction::EnterVisual | KeyAction::EnterVisualLine | KeyAction::EnterVisualBlock => {
+                self.mode = match action {
+                    KeyAction::EnterVisual => EditorMode::Visual,
+                    KeyAction::EnterVisualLine => EditorMode::VisualLine,
+                    _ => EditorMode::VisualBlock,
+                };
                 self.visual_anchor = Some(*self.active_cursor());
             }
             KeyAction::ExitVisual => {
                 self.mode = EditorMode::Normal;
                 self.visual_anchor = None;
             }
-            KeyAction::Save => {
-                if let Err(e) = self.active_buffer_mut().save() {
-                    eprintln!("Save failed: {}", e);
-                }
-            }
+            KeyAction::Save | KeyAction::SaveQuit => match self.active_buffer_mut().save() {
+                Ok(()) if matches!(action, KeyAction::SaveQuit) => self.quit = true,
+                Ok(()) => (),
+                Err(e) => eprintln!("Save failed: {e}"),
+            },
             KeyAction::Quit => {
-                if self.active_buffer().is_modified() {
-                    eprintln!("Buffer modified. Use :q! to force quit.");
-                } else {
+                if !self.active_buffer().is_modified() {
                     self.quit = true;
                 }
             }
-            KeyAction::ForceQuit => {
-                self.quit = true;
+            KeyAction::ForceQuit => self.quit = true,
+            KeyAction::PasteAfter | KeyAction::PasteBefore => {
+                if let Some(reg) = self.registers.unnamed() {
+                    let text = reg.content().to_owned();
+                    let linewise = reg.is_linewise();
+                    let cursor = *self.active_cursor();
+                    let after = matches!(action, KeyAction::PasteAfter);
+                    let buffer = self.active_buffer_mut();
+                    let position = if linewise {
+                        Position::new(cursor.position.row + usize::from(after), 0)
+                    } else {
+                        Cursor::from_offset(
+                            buffer.rope(),
+                            (cursor.offset + usize::from(after)).min(buffer.rope().len_chars()),
+                        )
+                        .position
+                    };
+                    let text = if linewise { format!("{text}\n") } else { text };
+                    buffer.insert_at(position, &text);
+                    self.set_cursor(position);
+                }
             }
-            KeyAction::SaveQuit => {
-                if let Err(e) = self.active_buffer_mut().save() {
-                    eprintln!("Save failed: {}", e);
+            KeyAction::Undo | KeyAction::Redo => {
+                let mut cursor = *self.active_cursor();
+                let window = self.windows.active_window_mut().unwrap();
+                let buffer = Rc::make_mut(&mut window.buffer);
+                if matches!(action, KeyAction::Undo) {
+                    self.undo.undo(buffer, &mut cursor);
                 } else {
-                    self.quit = true;
+                    self.undo.redo(buffer, &mut cursor);
                 }
+                self.set_cursor(cursor.position);
             }
-            KeyAction::PasteAfter => {
-                if let Some(reg) = self.registers.unnamed() {
-                    let text = reg.content();
-                    let linewise = reg.is_linewise();
-                    let cursor = self.active_cursor_mut();
-                    let buffer = self.active_buffer_mut();
-                    if linewise {
-                        // Insert as new line after current line
-                        let line = cursor.position.row + 1;
-                        buffer.insert_at(Position::new(line, 0), text);
-                        buffer.insert_at(Position::new(line, 0), "\n");
-                        cursor.set_position(buffer.rope(), Position::new(line, 0));
-                    } else {
-                        // Insert after cursor
-                        let offset = cursor.offset + text.len();
-                        buffer.insert_at(cursor.position, text);
-                        cursor.set_offset(buffer.rope(), offset);
-                    }
-                    buffer.set_cursor(cursor.position);
-                }
-            }
-            KeyAction::PasteBefore => {
-                if let Some(reg) = self.registers.unnamed() {
-                    let text = reg.content();
-                    let linewise = reg.is_linewise();
-                    let cursor = self.active_cursor_mut();
-                    let buffer = self.active_buffer_mut();
-                    if linewise {
-                        // Insert as new line before current line
-                        let line = cursor.position.row;
-                        buffer.insert_at(Position::new(line, 0), text);
-                        buffer.insert_at(Position::new(line, 0), "\n");
-                        cursor.set_position(buffer.rope(), Position::new(line, 0));
-                    } else {
-                        // Insert before cursor
-                        buffer.insert_at(cursor.position, text);
-                        // Cursor stays at same position (before pasted text)
-                    }
-                    buffer.set_cursor(cursor.position);
-                }
-            }
-            KeyAction::CommandInput(_) => {
-                // Count input handled in process_normal_key
-            }
-            KeyAction::Undo => {
-                self.undo.undo(self.active_buffer_mut(), self.active_cursor_mut());
-            }
-            KeyAction::Redo => {
-                self.undo.redo(self.active_buffer_mut(), self.active_cursor_mut());
-            }
-            KeyAction::SearchForward => {
-                self.start_search(true);
-            }
-            KeyAction::SearchBackward => {
-                self.start_search(false);
-            }
-            KeyAction::SearchNext => {
-                self.search_next();
-            }
-            KeyAction::SearchPrev => {
-                self.search_prev();
-            }
-            KeyAction::SearchClear => {
-                self.clear_search();
-            }
+            KeyAction::SearchForward => self.start_search(true),
+            KeyAction::SearchBackward => self.start_search(false),
+            KeyAction::SearchNext => self.search_next(),
+            KeyAction::SearchPrev => self.search_prev(),
+            KeyAction::SearchClear => self.clear_search(),
             _ => {}
         }
     }
 
-    /// Create a motion with count applied.
-    fn motion_with_count(&self, motion_kind: MotionKind, count: usize) -> Box<dyn Motion> {
+    fn motion_with_count(&self, kind: MotionKind, count: usize) -> Box<dyn Motion> {
         use crate::core::motion::*;
-        match motion_kind {
+        match kind {
             MotionKind::Up => Box::new(UpCount(count)),
             MotionKind::Down => Box::new(DownCount(count)),
-            MotionKind::Left => Box::new(Left), // Count for left/right not implemented yet
-            MotionKind::Right => Box::new(Right),
-            MotionKind::WordForward => Box::new(WordForward),
-            MotionKind::WordBackward => Box::new(WordBackward),
-            MotionKind::WordEnd => Box::new(WordEnd),
-            MotionKind::StartOfLine => Box::new(StartOfLine),
-            MotionKind::EndOfLine => Box::new(EndOfLine),
-            MotionKind::FirstNonWhitespace => Box::new(FirstNonWhitespace),
-            MotionKind::FirstLine => Box::new(FirstLine),
-            MotionKind::LastLine => Box::new(LastLine),
-            // Text objects (count doesn't apply the same way, but we include them)
-            MotionKind::InnerWord => Box::new(InnerWord),
-            MotionKind::AroundWord => Box::new(AroundWord),
-            MotionKind::InnerQuote => Box::new(InnerQuote),
-            MotionKind::AroundQuote => Box::new(AroundQuote),
+            _ => kind.motion(),
         }
     }
 
-    /// Apply line-wise operator (dd, cc, yy).
-    fn apply_operator_line(&mut self, op_kind: OperatorKind) {
-        // Record undo action before applying
-        let cursor = self.active_cursor_mut();
-        let buffer = self.active_buffer_mut();
-        let line = cursor.position.row;
-        let line_text = buffer.line(line).unwrap_or_default();
-
-        let result = match op_kind {
-            OperatorKind::Delete => {
-                self.undo.record(UndoAction::DeleteLine {
-                    line,
-                    deleted_text: line_text,
-                });
-                DeleteLine.apply(buffer, cursor, &Down)
-            }
-            OperatorKind::Change => {
-                self.undo.record(UndoAction::DeleteLine {
-                    line,
-                    deleted_text: line_text,
-                });
-                ChangeLine.apply(buffer, cursor, &Down)
-            }
-            OperatorKind::Yank => {
-                // Yank doesn't modify buffer, no undo needed
-                YankLine.apply(buffer, cursor, &Down)
-            }
-        };
-        // Store in unnamed register
-        self.registers.set_unnamed(result.text, result.linewise);
-        *cursor = result.cursor;
-    }
-
-    /// Handle input in insert mode.
     fn handle_insert_mode(&mut self) -> Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
+                let previous = self.windows.active_window().unwrap().buffer.clone();
                 let action = self.input_handler.process_insert_key(key);
                 self.execute_insert_action(action);
+                self.sync_views(previous);
             }
         }
         Ok(())
     }
 
-    /// Execute an insert mode action.
     fn execute_insert_action(&mut self, action: KeyAction) {
-        let cursor = self.active_cursor_mut();
-        let buffer = self.active_buffer_mut();
+        let cursor = *self.active_cursor();
         match action {
-            KeyAction::InsertChar(c) => {
-                let pos = cursor.position;
+            KeyAction::InsertChar(_) | KeyAction::InsertNewline => {
+                let text = match action {
+                    KeyAction::InsertChar(c) => c.to_string(),
+                    _ => "\n".to_string(),
+                };
                 self.undo.record(UndoAction::Insert {
-                    position: pos,
-                    text: c.to_string(),
+                    position: cursor.position,
+                    text: text.clone(),
                 });
-                buffer.insert(&c.to_string());
-                *cursor = buffer.cursor();
+                let buffer = self.active_buffer_mut();
+                buffer.set_cursor(cursor.position);
+                buffer.insert(&text);
+                let position = buffer.cursor().position;
+                self.set_cursor(position);
             }
-            KeyAction::InsertNewline => {
-                let pos = cursor.position;
-                self.undo.record(UndoAction::Insert {
-                    position: pos,
-                    text: "\n".to_string(),
-                });
-                buffer.insert("\n");
-                *cursor = buffer.cursor();
-            }
-            KeyAction::Backspace => {
-                if cursor.offset > 0 {
-                    let pos = cursor.position;
-                    let deleted = buffer.rope().char(cursor.offset - 1).to_string();
+            KeyAction::Backspace | KeyAction::DeleteChar => {
+                let offset = if matches!(action, KeyAction::Backspace) {
+                    cursor.offset.checked_sub(1)
+                } else {
+                    (cursor.offset < self.active_buffer().rope().len_chars())
+                        .then_some(cursor.offset)
+                };
+                if let Some(offset) = offset {
+                    let rope = self.active_buffer().rope();
+                    let start = Cursor::from_offset(rope, offset).position;
+                    let end = Cursor::from_offset(rope, offset + 1).position;
+                    let deleted_text = rope.char(offset).to_string();
                     self.undo.record(UndoAction::Delete {
-                        start: pos,
-                        end: Position::new(pos.row, pos.col + 1),
-                        deleted_text: deleted,
+                        start,
+                        end,
+                        deleted_text,
                     });
-                    buffer.delete_chars(1);
-                    *cursor = buffer.cursor();
-                }
-            }
-            KeyAction::DeleteChar => {
-                if cursor.offset < buffer.rope().len_chars() {
-                    let pos = cursor.position;
-                    let deleted = buffer.rope().char(cursor.offset).to_string();
-                    self.undo.record(UndoAction::Delete {
-                        start: pos,
-                        end: Position::new(pos.row, pos.col + 1),
-                        deleted_text: deleted,
-                    });
-                    buffer.delete_chars(1);
-                    *cursor = buffer.cursor();
+                    let _ = self.active_buffer_mut().delete(start, end);
+                    self.set_cursor(start);
                 }
             }
             KeyAction::ExitInsert => {
                 self.mode = EditorMode::Normal;
-                // Move cursor left if not at start
-                if cursor.offset > 0 {
-                    cursor.set_offset(buffer.rope(), cursor.offset - 1);
-                    buffer.set_cursor(cursor.position);
-                }
+                let position = Cursor::from_offset(
+                    self.active_buffer().rope(),
+                    cursor.offset.saturating_sub(1),
+                )
+                .position;
+                self.set_cursor(position);
             }
             _ => {}
         }
     }
 
-    /// Handle input in command mode.
     fn handle_command_mode(&mut self) -> Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 match key.code {
-                    KeyCode::Char(c) => {
-                        self.command_buffer.push(c);
-                    }
+                    KeyCode::Char(c) => self.command_buffer.push(c),
                     KeyCode::Backspace => {
                         self.command_buffer.pop();
                     }
                     KeyCode::Enter => {
-                        // Check if we're in search mode (command_buffer starts with / or ?)
+                        let previous = self.windows.active_window().unwrap().buffer.clone();
                         if self.command_buffer.starts_with('/')
                             || self.command_buffer.starts_with('?')
                         {
-                            let query = self.command_buffer[1..].to_string();
-                            self.search_query = Some(query);
+                            self.search_query = Some(self.command_buffer[1..].to_string());
                             self.perform_search();
                         } else {
                             self.execute_command(&self.command_buffer.clone());
                         }
                         self.command_buffer.clear();
                         self.mode = EditorMode::Normal;
+                        self.sync_views(previous);
                     }
                     KeyCode::Esc => {
                         self.command_buffer.clear();
@@ -621,258 +504,164 @@ impl Editor {
         Ok(())
     }
 
-    /// Handle input in visual mode.
     fn handle_visual_mode(&mut self) -> Result<()> {
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
+                let previous = self.windows.active_window().unwrap().buffer.clone();
                 let action = self.input_handler.process_visual_key(key);
                 self.execute_visual_action(action);
+                self.sync_views(previous);
             }
         }
         Ok(())
     }
 
-    /// Execute a visual mode action.
     fn execute_visual_action(&mut self, action: KeyAction) {
-        let cursor = self.active_cursor_mut();
-        let buffer = self.active_buffer_mut();
+        let cursor = *self.active_cursor();
         match action {
-            KeyAction::Move(motion_kind) => {
-                let count = self.pending_count.take().unwrap_or(1);
-                let motion = self.motion_with_count(motion_kind, count);
-                // In visual mode, extend the selection
-                *cursor = motion.apply(buffer, cursor);
-                buffer.set_cursor(cursor.position);
+            KeyAction::Move(kind) => {
+                let position = kind.motion().apply(self.active_buffer(), &cursor).position;
+                self.set_cursor(position);
             }
             KeyAction::ExitVisual => {
                 self.mode = EditorMode::Normal;
                 self.visual_anchor = None;
             }
-            KeyAction::Operator(op_kind) => {
-                // Apply operator to visual selection
+            KeyAction::Operator(op) | KeyAction::OperatorLine(op) => {
                 if let Some(anchor) = self.visual_anchor.take() {
-                    // Create a motion from anchor to cursor
-                    let start = anchor.position;
-                    let end = cursor.position;
-                    let (start_pos, end_pos) = if start > end {
-                        (end, start)
+                    let linewise = self.mode == EditorMode::VisualLine
+                        || matches!(action, KeyAction::OperatorLine(_));
+                    let (mut start, mut end) = if anchor.position > cursor.position {
+                        (cursor.position, anchor.position)
                     } else {
-                        (start, end)
+                        (anchor.position, cursor.position)
                     };
-
-                    // Get text before deleting
-                    let start_offset = Cursor::from_position(buffer.rope(), start_pos).offset;
-                    let end_offset = Cursor::from_position(buffer.rope(), end_pos).offset;
-                    let text = buffer
-                        .rope()
-                        .slice(start_offset..end_offset)
-                        .to_string();
-
-                    // Delete the selection
-                    let _ = buffer.delete(start_pos, end_pos);
-
-                    // Store in register
-                    match op_kind {
-                        OperatorKind::Delete | OperatorKind::Change => {
-                            self.registers.set_unnamed(text, false);
-                        }
-                        OperatorKind::Yank => {
-                            self.registers.set_unnamed(text, false);
-                        }
-                    }
-
-                    // For change, enter insert mode
-                    if matches!(op_kind, OperatorKind::Change) {
-                        self.mode = EditorMode::Insert;
+                    let rope = self.active_buffer().rope();
+                    if linewise {
+                        start.col = 0;
+                        end = if end.row + 1 < rope.len_lines() {
+                            Position::new(end.row + 1, 0)
+                        } else {
+                            Cursor::from_offset(rope, rope.len_chars()).position
+                        };
                     } else {
-                        self.mode = EditorMode::Normal;
+                        end = Cursor::from_offset(
+                            rope,
+                            (Cursor::from_position(rope, end).offset + 1).min(rope.len_chars()),
+                        )
+                        .position;
                     }
-                    *cursor = buffer.cursor();
-                }
-            }
-            KeyAction::OperatorLine(op_kind) => {
-                // Line-wise operator on visual line selection
-                if let Some(anchor) = self.visual_anchor.take() {
-                    let start = anchor.position;
-                    let end = cursor.position;
-                    let (start_line, end_line) = if start.row > end.row {
-                        (end.row, start.row)
+                    let from = Cursor::from_position(rope, start).offset;
+                    let to = Cursor::from_position(rope, end).offset;
+                    let text = rope.slice(from..to).to_string();
+                    if !matches!(op, OperatorKind::Yank) {
+                        self.undo.record(UndoAction::Delete {
+                            start,
+                            end,
+                            deleted_text: text.clone(),
+                        });
+                        let _ = self.active_buffer_mut().delete(start, end);
+                    }
+                    self.registers.set_unnamed(text, linewise);
+                    self.set_cursor(start);
+                    self.mode = if matches!(op, OperatorKind::Change) {
+                        EditorMode::Insert
                     } else {
-                        (start.row, end.row)
+                        EditorMode::Normal
                     };
-
-                    // Collect line texts
-                    let mut texts = Vec::new();
-                    for line in start_line..=end_line {
-                        if let Some(line_text) = buffer.line(line) {
-                            texts.push(line_text);
-                        }
-                    }
-                    let text = texts.join("\n") + "\n";
-
-                    // Delete lines
-                    for line in start_line..=end_line {
-                        let _ = self.buffer.delete_line(line);
-                    }
-
-                    // Store in register
-                    match op_kind {
-                        OperatorKind::Delete | OperatorKind::Change => {
-                            self.registers.set_unnamed(text, true);
-                        }
-                        OperatorKind::Yank => {
-                            self.registers.set_unnamed(text, true);
-                        }
-                    }
-
-                    // For change, enter insert mode
-                    if matches!(op_kind, OperatorKind::Change) {
-                        self.mode = EditorMode::Insert;
-                    } else {
-                        self.mode = EditorMode::Normal;
-                    }
-                    *cursor = buffer.cursor();
                 }
             }
             _ => {}
         }
     }
 
-    /// Execute a command.
     fn execute_command(&mut self, cmd: &str) {
-        let cmd = cmd.trim();
-        match cmd {
+        match cmd.trim() {
             "w" | "write" => {
                 if let Err(e) = self.active_buffer_mut().save() {
-                    eprintln!("Save failed: {}", e);
+                    eprintln!("Save failed: {e}");
                 }
             }
             "q" | "quit" => {
-                if self.active_buffer().is_modified() {
-                    eprintln!("Buffer modified. Use :q! to force quit.");
-                } else {
+                if !self.active_buffer().is_modified() {
                     self.quit = true;
                 }
             }
-            "q!" | "quit!" => {
-                self.quit = true;
-            }
-            "wq" | "x" => {
-                if let Err(e) = self.active_buffer_mut().save() {
-                    eprintln!("Save failed: {}", e);
+            "q!" | "quit!" => self.quit = true,
+            "wq" | "x" => match self.active_buffer_mut().save() {
+                Ok(()) => self.quit = true,
+                Err(e) => eprintln!("Save failed: {e}"),
+            },
+            "sp" | "split" | "vsp" | "vsplit" => {
+                let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+                if matches!(cmd.trim(), "sp" | "split") {
+                    self.windows
+                        .split_horizontal(height as usize, width as usize);
                 } else {
-                    self.quit = true;
+                    self.windows.split_vertical(height as usize, width as usize);
                 }
-            }
-            "sp" | "split" => {
-                let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-                self.windows.split_horizontal(height as usize, width as usize);
-                self.mode = EditorMode::Normal;
-            }
-            "vsp" | "vsplit" => {
-                let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-                self.windows.split_vertical(height as usize, width as usize);
-                self.mode = EditorMode::Normal;
             }
             "close" => {
                 self.windows.close_active();
-                self.mode = EditorMode::Normal;
             }
-            "e" | "edit" => {
-                // TODO: open file
-            }
-            _ => {
-                eprintln!("Unknown command: {}", cmd);
-            }
+            _ => eprintln!("Unknown command: {cmd}"),
         }
     }
 
-    /// Start a search (forward or backward).
     fn start_search(&mut self, forward: bool) {
         self.mode = EditorMode::Command;
-        self.command_buffer.clear();
+        self.command_buffer = if forward { "/".into() } else { "?".into() };
         self.search_forward = forward;
-        if forward {
-            self.command_buffer.push('/');
-        } else {
-            self.command_buffer.push('?');
-        }
     }
 
-    /// Perform the search with the current query.
     fn perform_search(&mut self) {
-        if let Some(query) = &self.search_query {
-            if query.is_empty() {
-                return;
-            }
-            let buffer = self.active_buffer();
-            let cursor = self.active_cursor();
-            if self.search_forward {
-                self.search_matches = buffer.find_all(query, false);
-                // Find the first match after cursor
-                self.search_match_idx = self
-                    .search_matches
-                    .iter()
-                    .position(|(start, _)| *start > cursor.position);
-            } else {
-                self.search_matches = buffer.find_all(query, false);
-                // Find the last match before cursor
-                self.search_match_idx = self
-                    .search_matches
-                    .iter()
-                    .rposition(|(start, _)| *start < cursor.position);
-            }
-            if let Some(idx) = self.search_match_idx {
-                let (start, _) = self.search_matches[idx];
-                let cursor = self.active_cursor_mut();
-                let buffer = self.active_buffer_mut();
-                cursor.set_position(buffer.rope(), start);
-                buffer.set_cursor(start);
-            }
-        }
-    }
-
-    /// Go to next search match.
-    fn search_next(&mut self) {
-        if self.search_matches.is_empty() {
+        let Some(query) = self.search_query.as_deref() else {
             return;
-        }
-        let idx = self.search_match_idx.unwrap_or(0);
-        let next_idx = (idx + 1) % self.search_matches.len();
-        self.search_match_idx = Some(next_idx);
-        let (start, _) = self.search_matches[next_idx];
-        let cursor = self.active_cursor_mut();
-        let buffer = self.active_buffer_mut();
-        cursor.set_position(buffer.rope(), start);
-        buffer.set_cursor(start);
-    }
-
-    /// Go to previous search match.
-    fn search_prev(&mut self) {
-        if self.search_matches.is_empty() {
-            return;
-        }
-        let idx = self.search_match_idx.unwrap_or(0);
-        let prev_idx = if idx == 0 {
-            self.search_matches.len() - 1
-        } else {
-            idx - 1
         };
-        self.search_match_idx = Some(prev_idx);
-        let (start, _) = self.search_matches[prev_idx];
-        let cursor = self.active_cursor_mut();
-        let buffer = self.active_buffer_mut();
-        cursor.set_position(buffer.rope(), start);
-        buffer.set_cursor(start);
+        self.search_matches = self.active_buffer().find_all(query, false);
+        let position = self.active_cursor().position;
+        self.search_match_idx = if self.search_forward {
+            self.search_matches
+                .iter()
+                .position(|(start, _)| *start > position)
+                .or_else(|| (!self.search_matches.is_empty()).then_some(0))
+        } else {
+            self.search_matches
+                .iter()
+                .rposition(|(start, _)| *start < position)
+                .or_else(|| self.search_matches.len().checked_sub(1))
+        };
+        if let Some(idx) = self.search_match_idx {
+            self.set_cursor(self.search_matches[idx].0);
+        }
     }
 
-    /// Clear search highlight.
+    fn search_next(&mut self) {
+        self.step_search(true);
+    }
+    fn search_prev(&mut self) {
+        self.step_search(false);
+    }
+    fn step_search(&mut self, forward: bool) {
+        let len = self.search_matches.len();
+        if len == 0 {
+            return;
+        }
+        let idx = self.search_match_idx.unwrap_or(0);
+        let next = if forward == self.search_forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        self.search_match_idx = Some(next);
+        self.set_cursor(self.search_matches[next].0);
+    }
+
     fn clear_search(&mut self) {
         self.search_query = None;
         self.search_matches.clear();
         self.search_match_idx = None;
     }
-
     /// Handle window commands (Ctrl-w).
     fn handle_window_command(&mut self, key: KeyEvent) {
         match key.code {
@@ -899,7 +688,8 @@ impl Editor {
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 // Ctrl-w s - split horizontally
                 let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-                self.windows.split_horizontal(height as usize, width as usize);
+                self.windows
+                    .split_horizontal(height as usize, width as usize);
             }
             KeyCode::Char('v') | KeyCode::Char('V') => {
                 // Ctrl-w v - split vertically

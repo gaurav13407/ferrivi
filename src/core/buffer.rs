@@ -20,7 +20,7 @@ pub enum BufferError {
 pub type Result<T> = std::result::Result<T, BufferError>;
 
 /// Text buffer backed by a ropey Rope.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct Buffer {
     rope: Rope,

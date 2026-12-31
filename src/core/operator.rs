@@ -29,8 +29,8 @@ pub struct Delete;
 impl Operator for Delete {
     fn apply(&self, buffer: &mut Buffer, cursor: &Cursor, motion: &dyn Motion) -> OperatorResult {
         let end_cursor = motion.apply(buffer, cursor);
-        let start = cursor.position;
-        let end = end_cursor.position;
+        let start = cursor.position.min(end_cursor.position);
+        let end = cursor.position.max(end_cursor.position);
 
         // Get the text before deleting
         let start_offset = Cursor::from_position(buffer.rope(), start).offset;
@@ -60,8 +60,8 @@ pub struct Change;
 impl Operator for Change {
     fn apply(&self, buffer: &mut Buffer, cursor: &Cursor, motion: &dyn Motion) -> OperatorResult {
         let end_cursor = motion.apply(buffer, cursor);
-        let start = cursor.position;
-        let end = end_cursor.position;
+        let start = cursor.position.min(end_cursor.position);
+        let end = cursor.position.max(end_cursor.position);
 
         // Get the text before deleting
         let start_offset = Cursor::from_position(buffer.rope(), start).offset;
@@ -91,8 +91,8 @@ pub struct Yank;
 impl Operator for Yank {
     fn apply(&self, buffer: &mut Buffer, cursor: &Cursor, motion: &dyn Motion) -> OperatorResult {
         let end_cursor = motion.apply(buffer, cursor);
-        let start = cursor.position;
-        let end = end_cursor.position;
+        let start = cursor.position.min(end_cursor.position);
+        let end = cursor.position.max(end_cursor.position);
 
         // Get the text in the range
         let start_offset = Cursor::from_position(buffer.rope(), start).offset;
